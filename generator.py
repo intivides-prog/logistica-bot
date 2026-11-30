@@ -527,6 +527,7 @@ TEMPLATES['Montañas y Glaciares del Tronador'].setdefault('default_site', 'Tron
 # Código corto que se usa en la reconfirmación de gastronomía de las 11.
 # ⚠️ Si alguno no coincide con cómo lo nombran ustedes, cambiar acá.
 GASTRO_CODES = {
+    'Bariloche Discover':              'BOX DE BIENVENIDA',
     'FD Kayak':                        'AC',
     'FD Kayak y Trekking':             'AC',
     'Navegacion AC':                   'AC',
@@ -553,6 +554,7 @@ GASTRO_CODES = {
 
 # Cuánto personal lleva cada salida por defecto (guía + conductor, o solo guía)
 PERSONAL_DEFAULT = {
+    'Bariloche Discover': 0,
     'FD Trekking': 1, 'FD Trekking Frey': 1, 'FD Trekking Bella Vista / Goye': 1,
     'FD Trekking Cerro Centinela': 1, 'Brazo Tristeza REG TRF PVT': 1,
     'HD Hiking Cerro Llao-Llao': 1,
@@ -562,6 +564,7 @@ PERSONAL_DEFAULT = {
 # Cómo se escribe cada salida en la planilla DESPACHOS.
 # Si el nombre cambia según el sitio, va la plantilla con {sitio}.
 DESPACHO_NOMBRES = {
+    'Bariloche Discover':              'BARILOCHE DISCOVER',
     'FD Kayak':                        'FD KAYAK/KAYAK Y TREKKING {sitio_corto}',
     'HD Kayak':                        'HD KAYAK {sitio}',
     'Montañas y Glaciares del Tronador': 'FD MONTAÑAS Y GLACIARES DEL TRONADOR',
@@ -617,6 +620,23 @@ def default_personal(activity: str) -> int:
     return PERSONAL_DEFAULT.get(resolve_activity(activity or ''), 2)
 
 
+# ── Productos sin planilla ────────────────────────────────────────────────────
+# Van al Calendar y a la planilla DESPACHOS, pero no generan Excel: no hay nada
+# que cargar más que entregar algo armado.
+
+SIN_PLANILLA = {
+    'Bariloche Discover': 'Box de bienvenida',
+}
+
+
+def sin_planilla(activity: str) -> bool:
+    return resolve_activity(activity or '') in SIN_PLANILLA
+
+
+def detalle_sin_planilla(activity: str) -> str:
+    return SIN_PLANILLA.get(resolve_activity(activity or ''), '')
+
+
 # Las cuatro salidas con BLG cargan siempre el mismo equipo y mobiliario
 BLG_EQUIPO = [
     ("Bastones",            OPT,       "optional"),
@@ -639,6 +659,9 @@ def default_site(activity: str):
 
 
 ACTIVITY_ALIASES = {
+    'bariloche discover':  'Bariloche Discover',
+    'discover':            'Bariloche Discover',
+    'box de bienvenida':   'Bariloche Discover',
     'fd kayak y trekking': 'FD Kayak',
     'fd kayak':            'FD Kayak',
     'kayak mascardi':      'FD Kayak',

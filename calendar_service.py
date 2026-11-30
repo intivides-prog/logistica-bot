@@ -58,6 +58,57 @@ ACTIVITY_SHORT = {
 }
 
 
+def _evento_de_entrega(params: dict, dia: date) -> dict:
+    """
+    Evento para los productos sin planilla (Bariloche Discover): no tienen hora
+    ni sitio, solo algo que entregar ese día, así que va como evento de día entero.
+    """
+    import generator
+    from datetime import timedelta as _td
+    actividad = params.get('activity') or ''
+    pax = params.get('pax') or ''
+    partes = [
+        generator.detalle_sin_planilla(actividad),
+        f"Pax: {pax}" if pax else '',
+        f"Guía: {params.get('guide')}" if params.get('guide') else '',
+        f"Nombre: {params.get('client')}" if params.get('client') else '',
+        f"Agencia: {params.get('agency')}" if params.get('agency') else '',
+        f"Hotel: {params.get('hotel')}" if params.get('hotel') else '',
+    ]
+    return {
+        'summary': f"{actividad} x{pax}" if pax else actividad,
+        'description': '\n'.join(p for p in partes if p),
+        'start': {'date': dia.isoformat()},
+        'end':   {'date': (dia + _td(days=1)).isoformat()},
+        'colorId': '5',   # amarillo: se distingue de las salidas
+    }
+
+
+def add_nota(dia: date, texto: str, pax=None, guide=None) -> tuple:
+    """
+    Anota algo suelto en el Calendar como evento de día entero: 'entregar orden'.
+    Devuelve (id del evento, link) o (None, None).
+    """
+    if not os.environ.get('GOOGLE_CREDENTIALS_JSON') or not isinstance(dia, date):
+        return None, None
+    from datetime import timedelta as _td
+    partes = [f"Pax: {pax}" if pax else '', f"Guía: {guide}" if guide else '']
+    event = {
+        'summary': texto,
+        'description': '\n'.join(p for p in partes if p),
+        'start': {'date': dia.isoformat()},
+        'end':   {'date': (dia + _td(days=1)).isoformat()},
+        'colorId': '8',   # gris: es una nota, no una salida
+    }
+    try:
+        service = _get_service()
+        result = service.events().insert(calendarId=CALENDAR_ID, body=event).execute()
+        return result.get('id'), result.get('htmlLink')
+    except Exception as e:
+        print(f"[Calendar] Error al anotar: {e}")
+        return None, None
+
+
 def _build_cal_title(activity: str, site: str, pax, gtype: str) -> str:
     """Construye el título compacto para Google Calendar."""
     site_short = SITE_SHORT.get(site, site)
@@ -108,6 +159,18 @@ def add_excursion(params: dict) -> str | None:
     excursion_date = params.get('date')
     if not isinstance(excursion_date, date):
         return None, None
+
+    import generator
+    if generator.sin_planilla(params.get('activity') or ''):
+        try:
+            service = _get_service()
+            result = service.events().insert(
+                calendarId=CALENDAR_ID,
+                body=_evento_de_entrega(params, excursion_date)).execute()
+            return result.get('id'), result.get('htmlLink')
+        except Exception as e:
+            print(f"[Calendar] Error: {e}")
+            return None, None
 
     activity = params.get('activity', 'Excursión')
     site     = params.get('site', '')
@@ -161,6 +224,18 @@ def update_excursion(event_id: str, params: dict) -> bool:
     excursion_date = params.get('date')
     if not isinstance(excursion_date, date):
         return False
+
+    import generator
+    if generator.sin_planilla(params.get('activity') or ''):
+        try:
+            service = _get_service()
+            service.events().update(
+                calendarId=CALENDAR_ID, eventId=event_id,
+                body=_evento_de_entrega(params, excursion_date)).execute()
+            return True
+        except Exception as e:
+            print(f"[Calendar] Error al actualizar: {e}")
+            return False
 
     activity = params.get('activity', 'Excursión')
     site     = params.get('site', '')

@@ -65,6 +65,21 @@ def init_db():
                 value TEXT
             )
         ''')
+        # Notas sueltas: no son salidas, solo cosas para acordarse ese día
+        conn.execute('''
+            CREATE TABLE IF NOT EXISTS notas (
+                id                INTEGER PRIMARY KEY AUTOINCREMENT,
+                date              TEXT NOT NULL,
+                texto             TEXT NOT NULL,
+                destino           TEXT,
+                pax               INTEGER,
+                guide             TEXT,
+                hora_entrega      TEXT,
+                calendar_event_id TEXT,
+                despacho_fila     INTEGER,
+                created_at        TEXT DEFAULT (datetime('now'))
+            )
+        ''')
 
 
 def save_excursion(data: dict) -> int:
@@ -204,6 +219,41 @@ def get_excursion(exc_id: int):
     with get_conn() as conn:
         row = conn.execute('SELECT * FROM excursions WHERE id=?', (exc_id,)).fetchone()
     return dict(row) if row else None
+
+
+# ── Notas sueltas ─────────────────────────────────────────────────────────────
+
+def save_nota(datos: dict) -> int:
+    fecha = datos.get('date')
+    with get_conn() as conn:
+        cur = conn.execute(
+            '''INSERT INTO notas (date, texto, destino, pax, guide, hora_entrega,
+                                  calendar_event_id, despacho_fila)
+               VALUES (?,?,?,?,?,?,?,?)''',
+            (fecha.isoformat() if hasattr(fecha, 'isoformat') else fecha,
+             datos.get('texto'), datos.get('destino'), datos.get('pax'), datos.get('guide'),
+             datos.get('hora_entrega'), datos.get('calendar_event_id'),
+             datos.get('despacho_fila')))
+        return cur.lastrowid
+
+
+def get_notas_for_date(target_date) -> list:
+    iso = target_date.isoformat() if hasattr(target_date, 'isoformat') else target_date
+    with get_conn() as conn:
+        filas = conn.execute('SELECT * FROM notas WHERE date=? ORDER BY id', (iso,)).fetchall()
+    return [dict(f) for f in filas]
+
+
+def get_nota(nota_id: int):
+    with get_conn() as conn:
+        row = conn.execute('SELECT * FROM notas WHERE id=?', (nota_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def delete_nota(nota_id: int) -> bool:
+    with get_conn() as conn:
+        cur = conn.execute('DELETE FROM notas WHERE id=?', (nota_id,))
+    return cur.rowcount > 0
 
 
 def set_custom_planilla(exc_id: int, path):

@@ -5,6 +5,7 @@ Requiere: GOOGLE_CREDENTIALS_JSON y GOOGLE_DRIVE_FOLDER_ID
 import os
 import re
 import json
+import logging
 
 try:
     from google.oauth2 import service_account
@@ -31,6 +32,8 @@ def _limpiar_folder_id(valor):
         return m.group(1)
     return re.split(r'[?#/&\s]', valor)[0] or None
 
+
+logger = logging.getLogger(__name__)
 
 FOLDER_ID = _limpiar_folder_id(os.environ.get('GOOGLE_DRIVE_FOLDER_ID'))
 
@@ -93,9 +96,12 @@ def upload_file(filepath: str, filename: str, folder_id: str = None) -> str | No
             ).execute()
         return result.get('webViewLink')
     except Exception as e:
-        import traceback
-        print(f"[Drive] Error: {e}")
-        print(f"[Drive] Traceback: {traceback.format_exc()}")
+        err = str(e)
+        if 'storage quota' in err.lower() or 'storagequota' in err.lower():
+            logger.error("[Drive] La cuenta de servicio no puede crear archivos en Drive "
+                         "(no tiene espacio propio). Hace falta una unidad compartida.")
+        else:
+            logger.error(f"[Drive] Error subiendo {filename}: {err[:300]}")
         return None
 
 
@@ -163,12 +169,20 @@ def check() -> list:
         service.files().delete(fileId=service_file['id'], supportsAllDrives=True).execute()
         lineas.append("✅ Puede escribir y borrar en esa carpeta. Todo listo.")
     except Exception as e:
-        lineas.append(f"❌ Puede ver la carpeta pero no escribir: {str(e)[:160]}")
-        try:
-            lineas.append(f"Cuenta del bot: `{json.loads(os.environ['GOOGLE_CREDENTIALS_JSON']).get('client_email')}`")
-            lineas.append("_Dale permiso de *Editor*, no de Lector._")
-        except Exception:
-            pass
+        err = str(e)
+        if 'storage quota' in err.lower() or 'storagequota' in err.lower():
+            lineas.append("❌ *No puede crear archivos nuevos en esa carpeta.*")
+            lineas.append("No es un problema de permisos: las cuentas de servicio de Google "
+                          "no tienen espacio propio en Drive, así que no pueden ser dueñas de un archivo.")
+            lineas.append("_Sí puede editar planillas que ya existen, como DESPACHOS y Backroads._")
+            lineas.append("Para que pueda subir archivos hace falta una *unidad compartida* "
+                          "de Google Workspace, o conectar el bot con tu propia cuenta de Google.")
+        elif '403' in err:
+            lineas.append(f"❌ Puede ver la carpeta pero no escribir: {err[:140]}")
+            lineas.append(f"Cuenta del bot: `{cuenta_del_bot()}`")
+            lineas.append("_Revisá que tenga permiso de *Editor*, no de Lector._")
+        else:
+            lineas.append(f"❌ Puede ver la carpeta pero no escribir: {err[:160]}")
     return lineas
 
 

@@ -52,7 +52,11 @@ async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         "Podés pedirme cosas como:\n"
         '• _"Hace una planilla para kayak mascardi, 4 pax, el 14/4, guía Julián"_\n'
         '• _"Plani kayak tres reyes 6 pax 20/4, 2 vegetarianos"_\n'
-        '• _"Plani fd kayak mascardi 3 pax 2/4 guia rodri"_\n\n'
+        '• _"Plani fd kayak mascardi 3 pax 2/4 guia rodri"_\n'
+        '• _"Bariloche Discover 4 pax el 12/12 guía Nico"_ — este no lleva planilla: '
+        "lo anoto en DESPACHOS y en el Calendar, nada más.\n"
+        '• _"agregar al calendar y a despachos entregar orden el 5/12"_ — una nota suelta, '
+        'sin planilla. Para sacarla: _"borrá la nota 3"_.\n\n'
         "Comandos disponibles:\n"
         "/proximas — ver próximas excursiones\n"
         "/gastro — gastronomía de mañana (o /gastro 25/12)\n"
@@ -60,6 +64,7 @@ async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         "/uso — cuántos mensajes usaron IA este mes\n"
         "/backroads — servicios de Backroads de mañana\n"
         "/avisos — a dónde llegan los avisos diarios\n"
+        "/arreglarfechas — igualar el formato de las filas de fecha en DESPACHOS\n"
         "/version — qué versión del bot está corriendo\n\n"
         "🔔 Los avisos diarios (11 hs y 16 hs) van a llegar a este chat.",
         parse_mode='Markdown'
@@ -164,6 +169,19 @@ async def cmd_testdespachos(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     except Exception as e:
         lineas = [f"❌ Error inesperado: {e}"]
     await update.message.reply_text('\n'.join(lineas), parse_mode='Markdown')
+
+
+async def cmd_arreglarfechas(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    """Deja todas las filas de fecha de DESPACHOS con el mismo formato."""
+    await update.message.reply_text("🎨 Repasando las filas de fecha en DESPACHOS...")
+    res = await asyncio.get_event_loop().run_in_executor(None, sheets_service.reformatear_dias)
+    if not res.get('ok'):
+        await update.message.reply_text(f"No pude: {res.get('error')}")
+        return
+    await update.message.reply_text(
+        f"✅ Listo. Copié el formato de la fila {res['modelo']} (el día más viejo) "
+        f"a las otras {res['arregladas']} filas de fecha.\n"
+        "Las filas con título especial (EVENTO, KAWEN DAY) las dejé como estaban.")
 
 
 async def cmd_cuenta(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
@@ -445,6 +463,12 @@ async def _send_planilla(update: Update, exc_id: int, caption: str):
         if not row:
             await update.message.reply_text("No encontré los datos de esa excursión.")
             return
+        if generator.sin_planilla(row.get('activity') or ''):
+            await update.message.reply_text(
+                f"ℹ️ *{row['activity']}* no lleva planilla. "
+                "El cambio quedó guardado en DESPACHOS y en el Calendar.",
+                parse_mode='Markdown')
+            return
         with tempfile.TemporaryDirectory() as tmpdir:
             filepath, editada = planillas.build_file(row, tmpdir)
             if editada:
@@ -459,6 +483,40 @@ async def _send_planilla(update: Update, exc_id: int, caption: str):
     except Exception as e:
         logger.error(f"[Planilla] Error enviando: {e}")
         await update.message.reply_text("No pude armar la planilla. Intentá de nuevo.")
+
+
+# Datos de la cabecera que el bot adopta cuando se edita la planilla a mano.
+# No incluye actividad, sitio ni fecha: esos identifican la salida.
+CAMPOS_DE_CABECERA = ('client', 'agency', 'hotel', 'guide', 'driver', 'hora', 'pax',
+                      'dietary_restrictions')
+
+
+def _adoptar_cabecera(exc: dict, header: dict) -> list:
+    """
+    Toma de una planilla editada a mano los datos que cambiaron y los guarda.
+    Un campo vacío se interpreta como "no lo completó", así que no borra nada.
+    Devuelve la lista de cambios, ya en castellano.
+    """
+    cambios = []
+    for campo in CAMPOS_DE_CABECERA:
+        nuevo = header.get(campo)
+        if nuevo is None or not str(nuevo).strip():
+            continue
+        nuevo = str(nuevo).strip()
+        if campo == 'dietary_restrictions' and nuevo.lower() in ('ninguna', 'ninguno', '-'):
+            continue
+        if campo == 'pax':
+            try:
+                nuevo = int(float(nuevo))
+            except ValueError:
+                continue
+            if exc.get('pax') == nuevo:
+                continue
+        elif str(exc.get(campo) or '').strip().lower() == nuevo.lower():
+            continue
+        if db.update_excursion(exc['id'], campo, nuevo):
+            cambios.append(f"{ETIQUETAS.get(campo, campo)}: {nuevo}")
+    return cambios
 
 
 async def handle_document(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
@@ -488,11 +546,23 @@ async def handle_document(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             await update.message.reply_text(msg)
             return
         planillas.save_custom(exc['id'], path)
+        cambios = _adoptar_cabecera(exc, header)
+
+    detalle = ""
+    if cambios:
+        detalle = "\n\n📝 Me quedé con lo que cambiaste en la cabecera:\n• " + "\n• ".join(cambios)
+        despacho = await _sincronizar_despacho(exc['id'])
+        if despacho and despacho.get('ok'):
+            detalle += f"\n📊 Lo pasé a DESPACHOS (fila {despacho['fila']})."
+        elif despacho and not despacho.get('ok'):
+            detalle += f"\n⚠️ En DESPACHOS no pude actualizarla: {despacho.get('error')}"
+
     await update.message.reply_text(
         f"✅ Guardé tu planilla editada para *{exc['activity']}* del "
         f"{date.fromisoformat(exc['date']).strftime('%d/%m/%Y')} (guía {exc['guide'] or '—'}).\n"
         f"Desde ahora reenvío esta versión, y si cambia la hora, pax o guía, actualizo solo la cabecera.\n"
-        f"Para volver a la planilla automática: _\"volvé a la planilla original de Lark el 20/6\"_",
+        f"Para volver a la planilla automática: _\"volvé a la planilla original de Lark el 20/6\"_"
+        f"{detalle}",
         parse_mode='Markdown'
     )
 
@@ -550,8 +620,52 @@ async def _generar_lote(update: Update, lista: list):
     await update.message.reply_text("✅ Listo, esas son todas.")
 
 
+async def _cargar_sin_planilla(update: Update, parsed: dict):
+    """
+    Productos que solo se anotan (Bariloche Discover): van al Calendar y a la
+    planilla DESPACHOS, pero no generan Excel porque no hay nada que cargar.
+    """
+    cal_event_id = cal_link = None
+    try:
+        cal_event_id, cal_link = calendar_service.add_excursion(parsed)
+    except Exception as e:
+        logger.error(f"[Calendar] Error: {e}")
+
+    exc_id = db.save_excursion({**parsed, 'planilla_path': None,
+                                'calendar_event_id': cal_event_id})
+    LAST_EXCURSION[(update.effective_chat.id,
+                    update.effective_user.id if update.effective_user else 0)] = exc_id
+
+    despacho = sheets_service.agregar_despacho({**parsed, 'id': exc_id})
+    if despacho.get('ok'):
+        db.update_excursion(exc_id, 'despacho_fila', despacho['fila'])
+
+    fecha_str = parsed['date'].strftime('%d/%m/%Y') if parsed.get('date') else '—'
+    texto = (
+        f"✅ *{parsed['activity']}* — {generator.detalle_sin_planilla(parsed.get('activity') or '')}\n"
+        f"📅 {fecha_str}  |  👥 {parsed.get('pax') or '?'} pax\n"
+        f"👤 Guía: {parsed.get('guide') or '(pendiente)'}"
+    )
+    if parsed.get('client'):
+        texto += f"\n🪪 Reserva: {parsed['client']}"
+    if parsed.get('hotel'):
+        texto += f"\n🏨 Hotel: {parsed['hotel']}"
+    if cal_link:
+        texto += f"\n📆 [Ver en Calendar]({cal_link})"
+    if sheets_service.disponible():
+        texto += ("\n📄 Anotado en DESPACHOS" + (" (día nuevo)" if despacho.get('dia_nuevo') else '')
+                  if despacho.get('ok') else
+                  f"\n⚠️ No pude anotarlo en DESPACHOS: {despacho.get('error')}")
+    texto += "\n\n_Este producto no lleva planilla._"
+    await update.message.reply_text(texto, parse_mode='Markdown')
+
+
 async def _generate_and_send(update: Update, parsed: dict, avisar: bool = True):
     """Genera la planilla y la envía. Usado tanto en creación como en confirmación."""
+    if generator.sin_planilla(parsed.get('activity') or ''):
+        await _cargar_sin_planilla(update, parsed)
+        return
+
     if avisar:
         await update.message.reply_text("⏳ Generando planilla...")
 
@@ -615,13 +729,20 @@ async def handle_date_query(update: Update, query_date: date):
     excursions = db.get_excursions_for_date(query_date)
     # Filtrar canceladas
     excursions = [e for e in excursions if not e.get('cancelled')]
+    notas = db.get_notas_for_date(query_date)
 
     day_names = ['lunes','martes','miércoles','jueves','viernes','sábado','domingo']
     day_name = day_names[query_date.weekday()]
     fecha_str = f"{day_name} {query_date.strftime('%d/%m/%Y')}"
 
-    if not excursions:
+    if not excursions and not notas:
         await update.message.reply_text(f"No hay salidas registradas para el {fecha_str}.")
+        return
+    if not excursions:
+        await update.message.reply_text(
+            f"📅 *{fecha_str}:* no hay salidas, pero está anotado:\n" +
+            '\n'.join(f"• 📝 {n['texto']} _(nota {n['id']})_" for n in notas),
+            parse_mode='Markdown')
         return
 
     lines = [f"📅 *Salidas del {fecha_str}:*\n"]
@@ -636,14 +757,24 @@ async def handle_date_query(update: Update, query_date: date):
             f"   🕐 {hora} | 👥 {pax} pax | 👤 {guide}{hotel}{restr}"
         )
 
+    for n in notas:
+        lines.append(f"• 📝 {n['texto']} _(nota {n['id']})_")
+
     await update.message.reply_text('\n'.join(lines), parse_mode='Markdown')
 
 
 def _resumen_borrador(parsed: dict) -> str:
     fecha_str = parsed['date'].strftime('%d/%m/%Y') if parsed.get('date') else '—'
+    # Los productos sin planilla no tienen sitio: se entregan, no se sale a ningún lado
+    if generator.sin_planilla(parsed.get('activity') or ''):
+        encabezado = (f"• *{parsed['activity']}* — "
+                      f"{generator.detalle_sin_planilla(parsed['activity'])}")
+    else:
+        encabezado = (f"• *{parsed.get('activity') or '(actividad?)'}* — "
+                      f"{parsed.get('site') or '(sitio no especificado)'}")
     resumen = (
         f"Entendí esto:\n"
-        f"• *{parsed.get('activity') or '(actividad?)'}* — {parsed.get('site') or '(sitio no especificado)'}\n"
+        f"{encabezado}\n"
         f"• Fecha: {fecha_str}  |  Pax: {parsed.get('pax') or '?'}\n"
         f"• Guía: {parsed.get('guide') or '(no especificado)'}"
     )
@@ -687,7 +818,10 @@ async def _handle_create(update: Update, key, parsed: dict):
         )
         return
     await update.message.reply_text(
-        _resumen_borrador(parsed) + "\n\n¿Genero la planilla? _(sí / no, o decime qué corregir)_",
+        _resumen_borrador(parsed) + (
+            "\n\n¿Lo anoto? _(sí / no, o decime qué corregir)_"
+            if generator.sin_planilla(parsed.get('activity') or '')
+            else "\n\n¿Genero la planilla? _(sí / no, o decime qué corregir)_"),
         parse_mode='Markdown'
     )
 
@@ -732,11 +866,96 @@ async def _aplicar_campos(update: Update, exc_id: int, exc: dict, campos: dict):
         db.update_excursion(exc_id, campo, valor)
         aplicados.append(f"{ETIQUETAS.get(campo, campo)}: {valor}")
     fecha = date.fromisoformat(exc['date']).strftime('%d/%m') if isinstance(exc['date'], str) else exc['date'].strftime('%d/%m')
+
+    despacho = await _sincronizar_despacho(exc_id)
+    aviso = ""
+    if despacho and not despacho.get('ok'):
+        aviso = f"\n⚠️ En DESPACHOS no pude actualizarla: {despacho.get('error')}"
+    elif despacho and despacho.get('ok'):
+        aviso = f"\n📊 También lo actualicé en DESPACHOS (fila {despacho['fila']})."
+
     await update.message.reply_text(
-        "✅ Lo sumé a *{}* del {} (guía {}):\n• {}".format(
-            exc.get('activity'), fecha, exc.get('guide') or '—', '\n• '.join(aplicados)),
+        "✅ Lo sumé a *{}* del {} (guía {}):\n• {}{}".format(
+            exc.get('activity'), fecha, exc.get('guide') or '—', '\n• '.join(aplicados), aviso),
         parse_mode='Markdown')
     await _send_planilla(update, exc_id, "📋 Planilla actualizada")
+
+
+async def _handle_nota(update: Update, nota: dict):
+    """Anota algo suelto en el Calendar, en DESPACHOS o en los dos."""
+    if not nota.get('texto'):
+        await update.message.reply_text(
+            "¿Qué anoto? Decime qué va, por ejemplo: "
+            "_\"agregar al calendar entregar orden el 5/12\"_",
+            parse_mode='Markdown')
+        return
+
+    fecha = nota['fecha']
+    destino = nota['destino']
+    va_cal = destino in ('calendar', 'ambos')
+    va_desp = destino in ('despachos', 'ambos')
+    lineas, event_id, fila = [], None, None
+
+    if va_cal:
+        try:
+            event_id, link = await asyncio.get_event_loop().run_in_executor(
+                None, lambda: calendar_service.add_nota(
+                    fecha, nota['texto'], nota.get('pax'), nota.get('guide')))
+        except Exception as e:
+            logger.error(f"[Calendar] Error al anotar: {e}")
+            event_id, link = None, None
+        lineas.append(f"📆 [En el Calendar]({link})" if link else
+                      "⚠️ No pude anotarlo en el Calendar")
+
+    if va_desp:
+        res = await asyncio.get_event_loop().run_in_executor(
+            None, lambda: sheets_service.agregar_nota(
+                fecha, nota['texto'], nota.get('pax'), nota.get('guide'),
+                nota.get('hora_entrega')))
+        if res.get('ok'):
+            fila = res['fila']
+            lineas.append(f"📄 En DESPACHOS, fila {fila}" +
+                          (" (día nuevo)" if res.get('dia_nuevo') else ''))
+        else:
+            lineas.append(f"⚠️ En DESPACHOS no pude: {res.get('error')}")
+
+    nota_id = db.save_nota({**nota, 'date': fecha,
+                            'calendar_event_id': event_id, 'despacho_fila': fila})
+
+    extra = ''
+    if nota.get('pax'):
+        extra += f" · {nota['pax']} pax"
+    if nota.get('guide'):
+        extra += f" · guía {nota['guide']}"
+    await update.message.reply_text(
+        f"✅ Anotado para el *{fecha.strftime('%d/%m/%Y')}*:\n"
+        f"📝 {nota['texto']}{extra}\n" + '\n'.join(lineas) +
+        f"\n\n_Para sacarlo: \"borrá la nota {nota_id}\"._",
+        parse_mode='Markdown', disable_web_page_preview=True)
+
+
+async def _handle_borrar_nota(update: Update, nota_id: int):
+    """Saca una nota del Calendar y de DESPACHOS."""
+    nota = db.get_nota(nota_id)
+    if not nota:
+        await update.message.reply_text(f"No encontré la nota {nota_id}.")
+        return
+    problemas = []
+    if nota.get('calendar_event_id'):
+        try:
+            calendar_service.delete_excursion(nota['calendar_event_id'])
+        except Exception as e:
+            logger.error(f"[Calendar] No pude borrar la nota: {e}")
+            problemas.append("el Calendar")
+    if nota.get('despacho_fila'):
+        res = await asyncio.get_event_loop().run_in_executor(
+            None, lambda: sheets_service.borrar_nota(nota['date'], nota['texto']))
+        if not res.get('ok'):
+            problemas.append("DESPACHOS")
+    db.delete_nota(nota_id)
+    aviso = f"\n⚠️ No pude sacarla de {' ni de '.join(problemas)}." if problemas else ''
+    await update.message.reply_text(f"🗑️ Borré la nota: _{nota['texto']}_{aviso}",
+                                    parse_mode='Markdown')
 
 
 async def _handle_backroads(update: Update, datos: dict):
@@ -869,6 +1088,20 @@ async def handle_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             await update.message.reply_text("Cancelado. Podés mandarme el pedido de nuevo cuando quieras.")
             return
 
+    # 1bis. Nota suelta al Calendar y/o a DESPACHOS ───────────────────────────
+    mb = re.search(r'\b(?:borr[aá]|borrar|saca|sac[aá]|elimin[aá]\w*|quit[aá]\w*)\s+'
+                   r'(?:la\s+)?nota\s*#?\s*(\d+)', t)
+    if mb:
+        db.incr_counter('reglas')
+        await _handle_borrar_nota(update, int(mb.group(1)))
+        return
+
+    nota = msg_parser.parse_nota(text)
+    if nota:
+        db.incr_counter('reglas')
+        await _handle_nota(update, nota)
+        return
+
     # 2. Corregir una salida del lote pendiente ("en la 2 el guía es Fede") ────
     lote = PENDING_BATCH.get(key)
     if lote:
@@ -981,7 +1214,7 @@ async def handle_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     )
 
 
-VERSION = "v15 — 21/11/2026"
+VERSION = "v16 — 30/11/2026"
 NOVEDADES = [
     "Mensajes largos con todos los datos juntos",
     "Varias reservas en un mismo mensaje",
@@ -1076,6 +1309,7 @@ def main():
     app.add_handler(CommandHandler("version",   cmd_version))
     app.add_handler(CommandHandler("cuenta",    cmd_cuenta))
     app.add_handler(CommandHandler("testdespachos", cmd_testdespachos))
+    app.add_handler(CommandHandler("arreglarfechas", cmd_arreglarfechas))
     app.add_handler(CommandHandler("backroads",     cmd_backroads))
     app.add_handler(CommandHandler("testbackroads", cmd_testbackroads))
     app.add_handler(CommandHandler("testcal",   cmd_testcal))

@@ -140,6 +140,22 @@ def armar_fila(exc: dict) -> list:
     import generator
 
     pax = exc.get('pax')
+    actividad = exc.get('activity') or ''
+
+    # Productos sin planilla (Bariloche Discover): solo qué se entrega, pax y guía
+    if generator.sin_planilla(actividad):
+        return [
+            exc.get('hora_entrega') or '',
+            exc.get('client') or exc.get('agency') or '',
+            str(pax) if pax else '',
+            exc.get('hotel') or '',
+            generator.despacho_nombre(actividad, exc.get('site')),
+            generator.detalle_sin_planilla(actividad),
+            (exc.get('guide') or '').upper(),
+            (exc.get('driver') or '').upper(),
+            'CANCELADO' if exc.get('cancelled') else '',
+        ]
+
     personal = exc.get('personal')
     if personal is None:
         personal = generator.default_personal(exc.get('activity') or '')
@@ -205,22 +221,111 @@ def _escribir(service, planilla_id, hoja, fila, valores):
         valueInputOption='USER_ENTERED', body={'values': [valores]}).execute()
 
 
-def agregar_despacho(exc: dict) -> dict:
+# ── Formato de la fila de fecha ───────────────────────────────────────────────
+
+GRIS_DIA = {'red': 0.851, 'green': 0.851, 'blue': 0.851}      # #D9D9D9
+
+
+def _es_titulo_de_dia(titulo) -> bool:
+    """¿El separador es una fecha común y no un título especial (EVENTO, KAWEN DAY)?"""
+    t = _sin_tildes(titulo)
+    return any(t.startswith(_sin_tildes(d)) for d in DIAS)
+
+
+def _es_fila_de_datos(fila) -> bool:
+    """¿Es una fila de despacho normal, y no un separador ni un 'NADA' combinado?"""
+    if _es_separador(fila):
+        return False
+    distintos = {str(c).strip() for c in list(fila)[:9] if str(c).strip()}
+    return len(distintos) >= 3
+
+
+def _fila_modelo(valores, bloques, fecha) -> int | None:
+    """Fila de datos ya cargada de la que copiar el formato, para no heredar el gris."""
+    propio = next((b for b in bloques if b['fecha'] == fecha), None)
+    orden = []
+    if propio and propio['ultima']:
+        orden += list(range(propio['primera'], propio['ultima'] + 1))
+    orden += list(range(PRIMERA_FILA_DATOS, len(valores) + 1))
+    for nro in orden:
+        if 0 < nro <= len(valores) and _es_fila_de_datos(valores[nro - 1]):
+            return nro
+    return None
+
+
+def _dia_modelo(bloques, fecha) -> int | None:
+    """Fila de fecha ya cargada de la que copiar el formato: la del día anterior."""
+    normales = [b for b in bloques if b['fecha'] and _es_titulo_de_dia(b['titulo'])]
+    if not normales:
+        return None
+    previas = [b for b in normales if b['fecha'] < fecha]
+    elegido = (max(previas, key=lambda b: b['fecha']) if previas
+               else min(normales, key=lambda b: b['fecha']))
+    return elegido['fila_separador']
+
+
+def _rango_fila(hoja_id, fila) -> dict:
+    return {'sheetId': hoja_id, 'startRowIndex': fila - 1, 'endRowIndex': fila,
+            'startColumnIndex': 0, 'endColumnIndex': 9}
+
+
+def _pedido_copiar_formato(hoja_id, origen, destino) -> dict:
+    """Le deja a una fila el mismo formato que otra ya cargada."""
+    return {'copyPaste': {
+        'source': _rango_fila(hoja_id, origen),
+        'destination': _rango_fila(hoja_id, destino),
+        'pasteType': 'PASTE_FORMAT',
+    }}
+
+
+def _pedido_gris_centrado(hoja_id, fila) -> dict:
+    """Formato de respaldo para la fila de la fecha: gris, centrada y en negrita."""
+    return {'repeatCell': {
+        'range': _rango_fila(hoja_id, fila),
+        'cell': {'userEnteredFormat': {
+            'backgroundColor': GRIS_DIA,
+            'horizontalAlignment': 'CENTER',
+            'verticalAlignment': 'MIDDLE',
+            'textFormat': {'bold': True},
+        }},
+        'fields': 'userEnteredFormat(backgroundColor,horizontalAlignment,'
+                  'verticalAlignment,textFormat)',
+    }}
+
+
+def _aplicar_formato(service, planilla_id, pedidos, respaldo=None):
+    """Manda los pedidos de formato. Si fallan, prueba el respaldo; nunca corta la carga."""
+    if not pedidos:
+        return
+    try:
+        service.spreadsheets().batchUpdate(
+            spreadsheetId=planilla_id, body={'requests': pedidos}).execute()
+    except Exception as e:
+        logger.warning(f"[Despachos] No pude aplicar el formato: {e}")
+        if respaldo:
+            _aplicar_formato(service, planilla_id, respaldo)
+
+
+def _como_fecha(valor):
+    if isinstance(valor, str):
+        try:
+            return date.fromisoformat(valor[:10])
+        except ValueError:
+            return None
+    return valor if isinstance(valor, date) else None
+
+
+def escribir_en_dia(fecha, valores_fila: list) -> dict:
     """
-    Escribe la salida en la planilla, dentro del bloque de su fecha.
+    Mete una fila en el bloque del día que le toca, creando el bloque si no
+    existe, y le deja el formato de las filas que ya estaban.
     Devuelve {'ok', 'fila', 'dia_nuevo', 'error'}.
     """
     if not disponible():
         return {'ok': False, 'error': 'La planilla DESPACHOS no está configurada.'}
-
-    fecha = exc.get('date')
-    if isinstance(fecha, str):
-        try:
-            fecha = date.fromisoformat(fecha[:10])
-        except ValueError:
-            fecha = None
+    fecha = _como_fecha(fecha)
     if not fecha:
-        return {'ok': False, 'error': 'La salida no tiene fecha.'}
+        return {'ok': False, 'error': 'Falta la fecha.'}
 
     planilla_id = _id_planilla()
     try:
@@ -229,11 +334,16 @@ def agregar_despacho(exc: dict) -> dict:
         valores = _leer_todo(service, planilla_id, hoja)
         bloques = _mapa_de_dias(valores)
 
+        # Filas ya cargadas de las que copiar el formato, antes de mover nada
+        modelo_dia = _dia_modelo(bloques, fecha)
+        modelo_fila = _fila_modelo(valores, bloques, fecha)
+
         propio = next((b for b in bloques if b['fecha'] == fecha), None)
         if propio:
             destino = propio['ultima'] + 1
             dia_nuevo = False
             _insertar_filas(service, planilla_id, hoja_id, destino)
+            corrimiento, desde = 1, destino
         else:
             posteriores = [b for b in bloques if b['fecha'] and b['fecha'] > fecha]
             inicio = (min(posteriores, key=lambda b: b['fecha'])['fila_separador']
@@ -243,11 +353,130 @@ def agregar_despacho(exc: dict) -> dict:
             _combinar(service, planilla_id, hoja_id, inicio)
             destino = inicio + 1
             dia_nuevo = True
+            corrimiento, desde = 2, inicio
 
-        _escribir(service, planilla_id, hoja, destino, armar_fila(exc))
+        # Las filas insertadas corren para abajo a las que estaban desde ahí
+        if modelo_dia and modelo_dia >= desde:
+            modelo_dia += corrimiento
+        if modelo_fila and modelo_fila >= desde:
+            modelo_fila += corrimiento
+
+        _escribir(service, planilla_id, hoja, destino, valores_fila)
+
+        # Formato: la fecha gris y centrada, la fila de datos como las demás
+        pedidos, respaldo = [], []
+        if dia_nuevo:
+            if modelo_dia:
+                pedidos.append(_pedido_copiar_formato(hoja_id, modelo_dia, inicio))
+            else:
+                pedidos.append(_pedido_gris_centrado(hoja_id, inicio))
+            respaldo.append(_pedido_gris_centrado(hoja_id, inicio))
+        if modelo_fila:
+            pedidos.append(_pedido_copiar_formato(hoja_id, modelo_fila, destino))
+        _aplicar_formato(service, planilla_id, pedidos, respaldo)
+
         return {'ok': True, 'fila': destino, 'dia_nuevo': dia_nuevo}
     except Exception as e:
         logger.error(f"[Despachos] No pude escribir: {e}")
+        return {'ok': False, 'error': str(e)[:200]}
+
+
+def agregar_despacho(exc: dict) -> dict:
+    """Escribe la salida en la planilla, dentro del bloque de su fecha."""
+    fecha = _como_fecha(exc.get('date'))
+    if not fecha:
+        return {'ok': False, 'error': 'La salida no tiene fecha.'}
+    return escribir_en_dia(fecha, armar_fila(exc))
+
+
+def agregar_nota(fecha, texto: str, pax=None, guide=None, hora_entrega=None) -> dict:
+    """
+    Anota algo suelto en el día: 'entregar orden', 'comprar hielo'.
+    El texto va en la columna Actividad, que es la que se lee de un pantallazo.
+    """
+    if not str(texto or '').strip():
+        return {'ok': False, 'error': 'La nota está vacía.'}
+    return escribir_en_dia(fecha, [
+        hora_entrega or '',
+        '',                                  # Cliente
+        str(pax) if pax else '',
+        '',                                  # Hotel
+        str(texto).strip(),                  # Actividad
+        '',                                  # Detalles
+        (guide or '').upper(),
+        '',                                  # Transporte
+        '',                                  # Observaciones
+    ])
+
+
+def borrar_nota(fecha, texto: str) -> dict:
+    """
+    Saca de la planilla la fila de una nota. La busca por su texto dentro del
+    bloque del día, no por número de fila: las filas se corren al insertar otras.
+    """
+    if not disponible():
+        return {'ok': False, 'error': 'La planilla DESPACHOS no está configurada.'}
+    fecha = _como_fecha(fecha)
+    if not fecha or not str(texto or '').strip():
+        return {'ok': False, 'error': 'Faltan la fecha o el texto de la nota.'}
+
+    planilla_id = _id_planilla()
+    buscado = _sin_tildes(texto).strip()
+    try:
+        service = _servicio()
+        hoja, hoja_id = _primera_hoja(service, planilla_id)
+        valores = _leer_todo(service, planilla_id, hoja)
+        bloque = next((b for b in _mapa_de_dias(valores) if b['fecha'] == fecha), None)
+        if not bloque or not bloque['ultima']:
+            return {'ok': False, 'error': 'No encontré ese día en la planilla.'}
+
+        fila = None
+        for nro in range(bloque['primera'], bloque['ultima'] + 1):
+            celdas = list(valores[nro - 1]) + [''] * 9 if nro - 1 < len(valores) else [''] * 9
+            if _sin_tildes(celdas[4]).strip() == buscado:
+                fila = nro
+                break
+        if not fila:
+            return {'ok': False, 'error': 'No encontré esa nota en la planilla.'}
+
+        service.spreadsheets().batchUpdate(
+            spreadsheetId=planilla_id,
+            body={'requests': [{'deleteDimension': {
+                'range': {'sheetId': hoja_id, 'dimension': 'ROWS',
+                          'startIndex': fila - 1, 'endIndex': fila},
+            }}]}).execute()
+        return {'ok': True, 'fila': fila}
+    except Exception as e:
+        logger.error(f"[Despachos] No pude borrar la nota: {e}")
+        return {'ok': False, 'error': str(e)[:200]}
+
+
+def reformatear_dias() -> dict:
+    """
+    Deja todas las filas de fecha con el formato de la primera (la más vieja,
+    hecha a mano). Sirve para arreglar de una vez las que cargó mal el bot.
+    """
+    if not disponible():
+        return {'ok': False, 'error': 'La planilla DESPACHOS no está configurada.'}
+
+    planilla_id = _id_planilla()
+    try:
+        service = _servicio()
+        hoja, hoja_id = _primera_hoja(service, planilla_id)
+        valores = _leer_todo(service, planilla_id, hoja)
+        dias = [b['fila_separador'] for b in _mapa_de_dias(valores)
+                if _es_titulo_de_dia(b['titulo'])]
+        if len(dias) < 2:
+            return {'ok': False, 'error': 'No hay suficientes filas de fecha para comparar.'}
+
+        modelo, resto = dias[0], dias[1:]
+        service.spreadsheets().batchUpdate(
+            spreadsheetId=planilla_id,
+            body={'requests': [_pedido_copiar_formato(hoja_id, modelo, f) for f in resto]}
+        ).execute()
+        return {'ok': True, 'modelo': modelo, 'arregladas': len(resto)}
+    except Exception as e:
+        logger.error(f"[Despachos] No pude reformatear los días: {e}")
         return {'ok': False, 'error': str(e)[:200]}
 
 

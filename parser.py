@@ -332,6 +332,7 @@ def _sin_tildes(text: str) -> str:
 # (condición sobre el texto sin tildes, nombre de la actividad)
 ACTIVITY_RULES = [
     # Las más específicas primero: si no, "valle encantado hiking" cae en Valle a secas
+    (r'bariloche\s+discover|\bdiscover\b',                          'Bariloche Discover'),
     (r'valle\s+encantado\s+hiking|hiking\s+valle\s+encantado',    'FD Valle Encantado Hiking'),
     (r'centinela',                                                  'FD Trekking Cerro Centinela'),
     (r'arrayanes',                                                  'HD MTB Bosque de Arrayanes'),
@@ -357,11 +358,14 @@ ACTIVITY_RULES = [
     (r'\bmtb\b|mountain\s*bike|\bbici',                             'MTB'),
     (r'tronador|glaciares|monta[nñ]as',                             'Montañas y Glaciares del Tronador'),
     (r'\btrek',                                                     'FD Trekking'),
+    # Al final: si el mensaje es de otra salida y además menciona el box, gana la salida
+    (r'box\s+de\s+bienvenida',                                      'Bariloche Discover'),
 ]
 ACTIVITY_WORDS = (r'kayak|tronador|glaciares|monta[nñ]as|limay|rios\s+y\s+lagos|valle\s+encantado|\basado\b|naveg|barco|lancha|'
                   r'\bmtb\b|mountain\s*bike|\bbici|\btrek|plani|cascada|alerces|\bmanso\b|san\s+martin|\bsma\b|'
                   r'trucha|\bpollo|hiking|\bbrc\b|\bfrey\b|goye|bella\s+vista|\bvalle\b|'
-                  r'centinela|arrayanes|tristeza|cerro\s+llao|lagos\s+y\s+monta[nñ]as')
+                  r'centinela|arrayanes|tristeza|cerro\s+llao|lagos\s+y\s+monta[nñ]as|'
+                  r'\bdiscover\b|box\s+de\s+bienvenida')
 
 # "Valle Encantado" solo, sin decir qué comida: hay que preguntar
 VALLE_AMBIGUO = r'valle\s+encantado|\bvalle\b'
@@ -540,27 +544,27 @@ def capture_name(text: str, prefix: str, max_words: int = 2):
     Busca `prefix` (regex) y devuelve hasta `max_words` palabras siguientes,
     cortando en la primera palabra de STOP_NOMBRE o en algo que no sea una palabra.
     """
-    m = re.search(prefix, text, re.IGNORECASE)
-    if not m:
-        return None
-    resto = text[m.end():]
-    resto = re.sub(r'^\s*(?::|es|son|va\s+a\s+ser|ser[aá])?\s*', '', resto, flags=re.IGNORECASE)
-    resto = resto.split('\n')[0]          # un dato por línea: no cruza al renglón siguiente
-    palabras = []
-    for tok in re.finditer(rf'\S+', resto):
-        crudo = tok.group(0)
-        w = crudo.strip('.,;:()[]')
-        if not re.fullmatch(_PALABRA, w):
-            break
-        if _sin_tildes(w) in STOP_NOMBRE:
-            break
-        palabras.append(w)
-        if len(palabras) >= max_words or crudo.rstrip().endswith(('.', ',', ';')):
-            break                        # "peninsula petit." termina ahí
-    if not palabras:
-        return None
-    # 'lark' → 'Lark', pero 'GFT' queda como está
-    return ' '.join(w.capitalize() if w.islower() else w for w in palabras)
+    # Puede haber varios: "el nombre de la agencia es X y el pax es Y".
+    # Se prueba cada aparición y gana la primera que deje un nombre usable.
+    for m in re.finditer(prefix, text, re.IGNORECASE):
+        resto = text[m.end():]
+        resto = re.sub(r'^\s*(?::|es|son|va\s+a\s+ser|ser[aá])?\s*', '', resto, flags=re.IGNORECASE)
+        resto = resto.split('\n')[0]      # un dato por línea: no cruza al renglón siguiente
+        palabras = []
+        for tok in re.finditer(rf'\S+', resto):
+            crudo = tok.group(0)
+            w = crudo.strip('.,;:()[]')
+            if not re.fullmatch(_PALABRA, w):
+                break
+            if _sin_tildes(w) in STOP_NOMBRE:
+                break
+            palabras.append(w)
+            if len(palabras) >= max_words or crudo.rstrip().endswith(('.', ',', ';')):
+                break                    # "peninsula petit." termina ahí
+        if palabras:
+            # 'lark' → 'Lark', pero 'GFT' queda como está
+            return ' '.join(w.capitalize() if w.islower() else w for w in palabras)
+    return None
 
 
 # ── Agencia / cliente corporativo ─────────────────────────────────────────────
@@ -596,18 +600,43 @@ def detect_agency(text: str):
 
 DRIVER_PREFIX = r'\b(?:conductor|chofer|m[oó]vil|movil|veh[ií]culo|vehiculo|transporte|camioneta|combi)\b'
 
+# Móviles propios: se reconocen aunque el mensaje no diga "transporte".
+# Solo los que no se confunden con un nombre de persona; los que son un nombre
+# (Julio Picabea, Mechi, Gastón Arroyo) se escriben con "transporte" adelante.
+VEHICULOS = [
+    r'sp\s+kawen(?:\s+vuole)?(?:\s*\d{1,2})?',
+    r'amarok(?:\s+kawen)?',
+    r'carlin\s+gho',
+    r'galooper',
+]
+
 
 def detect_driver(text: str):
     """Conductor o móvil: 'conductor Pablo', 'chofer sp 01', 'h1 julio picabea'."""
+    def _codigo(m):
+        return ' '.join(m.group(1).split()).upper() if m else None
+
+    # El nombre del que maneja y, si lo dicen aparte, el código del móvil
+    val = capture_name(text, r'\b(?:conductor|chofer|transporte|camioneta|combi)\b', max_words=3)
+    movil = _codigo(re.search(
+        r'\b(?:m[oó]vil|movil|veh[ií]culo|vehiculo)\b\s*(?::|es\s+)?\s*([a-zA-Z]{0,3}\s?\d{1,2})\b',
+        text, re.IGNORECASE))
+    if val:
+        # El número también puede ir pegado: "Julio Picabea H1", "SP Kawen 01"
+        if not movil:
+            movil = _codigo(re.search(rf'{re.escape(val)}\s+([a-zA-Z]{{0,3}}\s?\d{{1,2}})\b',
+                                      text, re.IGNORECASE))
+        return f"{val} {movil}" if movil else val
+    if movil:
+        return movil
     m = re.search(DRIVER_PREFIX + r'\s*(?::|es\s+)?\s*([a-zA-Z]{1,3}\s?\d{1,2})\b',
                   text, re.IGNORECASE)
     if m:
-        return m.group(1).strip().upper()
-    val = capture_name(text, DRIVER_PREFIX, max_words=3)
-    if val:
-        # "Julio Picabea H1": el móvil va pegado al nombre
-        cola = re.search(rf'{re.escape(val)}\s+([a-zA-Z]{{1,3}}\s?\d{{1,2}})\b', text, re.IGNORECASE)
-        return f"{val} {cola.group(1).upper()}" if cola else val
+        return _codigo(m)
+    for pat in VEHICULOS:
+        m = re.search(rf'\b{pat}', _sin_tildes(text))
+        if m:
+            return ' '.join(m.group(0).split()).upper()
     m = re.search(r'\b(sp\s?\d{1,2}|h\s?\d{1,2})\b', _sin_tildes(text))
     if m:
         return m.group(1).strip().upper()
@@ -637,6 +666,63 @@ CAMPOS_SUELTOS = ('client', 'agency', 'hotel', 'driver', 'guide', 'hora', 'hora_
                   'wetsuit', 'personal', 'dietary_restrictions')
 
 
+# ── Notas sueltas al Calendar y/o a DESPACHOS ─────────────────────────────────
+# "agregar al calendar entregar orden" · "anotá en despachos comprar hielo el 5/12"
+
+NOTA_VERBO = (r'agrega\w*|agreg[aá]\w*|anota\w*|anot[aá]\w*|sum[aá]\w*|sumar|'
+              r'pon[eé]\w*|poner|met[eé]\w*|meter|carg[aá]\w*|cargar|escrib[ií]\w*|escribir')
+NOTA_CALENDAR = r'calendar\w*|calendario|agenda'
+NOTA_DESPACHOS = r'despachos?|planilla\s+de\s+despachos?'
+
+# La frase del destino con su preposición: "al calendar", "y a despachos"
+_DESTINO_FRASE = (rf'\s*(?:y(?:/o)?|,|o)?\s*(?:a|al|en|para)?\s*(?:la|el)?\s*'
+                  rf'(?:{NOTA_CALENDAR}|{NOTA_DESPACHOS})\b')
+
+# La frase de la fecha, para sacarla del texto de la nota
+_FECHA_FRASE = (r'\s*\b(?:el|para\s+el|para|del|de)?\s*'
+                r'(?:\d{1,2}/\d{1,2}(?:/\d{2,4})?'
+                r'|\d{1,2}\s+de\s+(?:enero|febrero|marzo|abril|mayo|junio|julio|agosto|'
+                r'septiembre|setiembre|octubre|noviembre|diciembre)'
+                r'|pasado\s+ma[nñ]ana|ma[nñ]ana|hoy'
+                r'|lunes|martes|mi[eé]rcoles|miercoles|jueves|viernes|s[aá]bado|sabado|domingo)\b')
+
+
+def parse_nota(text: str, today: date | None = None) -> dict | None:
+    """
+    Algo suelto para anotar en el Calendar, en DESPACHOS o en los dos.
+    Pide un verbo ("agregar", "anotá") y un destino explícito; si no, no es una nota.
+    Devuelve {'destino', 'texto', 'fecha', 'pax', 'guide', 'hora_entrega'} o None.
+    """
+    m = re.search(rf'\b(?:{NOTA_VERBO})\b', text, re.IGNORECASE)
+    if not m:
+        return None
+    resto = text[m.end():]
+
+    cal = re.search(rf'\b(?:{NOTA_CALENDAR})\b', resto, re.IGNORECASE)
+    desp = re.search(rf'\b(?:{NOTA_DESPACHOS})\b', resto, re.IGNORECASE)
+    if not cal and not desp:
+        return None
+    destino = 'ambos' if (cal and desp) else ('calendar' if cal else 'despachos')
+
+    texto = re.sub(_DESTINO_FRASE, ' ', resto, flags=re.IGNORECASE)
+    texto = re.sub(_FECHA_FRASE, ' ', texto, flags=re.IGNORECASE)
+    texto = re.sub(r'\b(?:\d{1,2})\s*pax\b', ' ', texto, flags=re.IGNORECASE)
+    texto = re.sub(r'\bgu[ií]a\s+\S+(?:\s+\S+)?', ' ', texto, flags=re.IGNORECASE)
+    # Sobras de conexión al principio: "que hay que entregar" → "hay que entregar"
+    texto = re.sub(r'^[\s:,;\-–]*(?:que|de|para|lo\s+de)?\s*', '', texto, flags=re.IGNORECASE)
+    texto = ' '.join(texto.split()).strip(' ,.;:-–')
+
+    mp = re.search(r'\b(\d{1,2})\s*pax\b', text, re.IGNORECASE)
+    return {
+        'destino': destino,
+        'texto': texto or None,
+        'fecha': detect_date(text, today) or (today or date.today()),
+        'pax': int(mp.group(1)) if mp else None,
+        'guide': capture_name(text, r'\bgu[ií]a\b'),
+        'hora_entrega': detect_hora_entrega(text),
+    }
+
+
 def campos_sueltos(text: str) -> dict:
     """
     Datos que llegan después, sin actividad ni fecha:
@@ -647,8 +733,10 @@ def campos_sueltos(text: str) -> dict:
     out = {c: r[c] for c in CAMPOS_SUELTOS if r.get(c)}
     # Sin una etiqueta clara no se arriesga: evita tomar cualquier frase como nombre
     if not re.search(r'\b(?:nombre|cliente|reserva|agencia|hotel|aloja\w*|hosped\w*|conductor|chofer|'
-                     r'veh[ií]culo|vehiculo|transporte|gu[ií]a|talles?|botitas?|perso\w*|entrega\w*|'
-                     r'restricciones?|a\s+las?)\b', _sin_tildes(text)):
+                     r'veh[ií]culo|vehiculo|m[oó]vil|movil|transporte|camioneta|combi|gu[ií]a|talles?|botitas?|'
+                     r'perso\w*|entrega\w*|restricciones?|a\s+las?|se\s+llama|'
+                     r'(?:pax|pasajeros?)\s+(?:es|son)|'
+                     r'sp\s+kawen|amarok|carlin\s+gho|galooper)\b', _sin_tildes(text)):
         return {}
     return out
 
@@ -725,7 +813,8 @@ def parse_message(text: str) -> dict:
 
     # ── Cliente / nombre de reserva ───────────────────────────────────────────
     result['client'] = capture_name(
-        text, r'\b(?:reserva|a\s+nombre\s+de|nombre|cliente|pasajeros?\s+es)\b', max_words=3)
+        text, r'\b(?:reserva|a\s+nombre\s+de|nombre|cliente|'
+              r'(?:pax|pasajeros?)\s+(?:es|son|se\s+llama[n]?))\b', max_words=3)
 
     # ── Guía ─────────────────────────────────────────────────────────────────
     # La segunda palabra NO puede ser una palabra clave (hotel, pax, hay, etc.)

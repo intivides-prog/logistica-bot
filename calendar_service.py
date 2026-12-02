@@ -84,6 +84,57 @@ def _evento_de_entrega(params: dict, dia: date) -> dict:
     }
 
 
+def _evento_backroads(s: dict) -> dict:
+    """Un servicio de Backroads como evento de día entero: la planilla no tiene hora."""
+    import sheets_service
+    from datetime import timedelta as _td
+    dia = s['fecha']
+    pax = str(s.get('pax') or '').strip()
+    personal = str(s.get('personal') or '').strip()
+    titulo = ' · '.join(p for p in (f"Backroads {s.get('grupo') or ''}".strip(),
+                                    s.get('actividad') or '') if p)
+    if pax:
+        titulo += f" x{pax}"
+    dietas = sheets_service.backroads_dietas_texto(s)
+    partes = [
+        f"Servicio: {s.get('servicio')}" if s.get('servicio') else '',
+        f"Pasajeros: {pax}" if pax else 'Pasajeros: sin cargar',
+        f"Personal: {personal}" if personal else '',
+        f"Restricciones: {dietas}" if dietas else '',
+    ]
+    return {
+        'summary': titulo,
+        'description': '\n'.join(p for p in partes if p),
+        'start': {'date': dia.isoformat()},
+        'end':   {'date': (dia + _td(days=1)).isoformat()},
+        'colorId': '7',   # celeste: los servicios de Backroads
+    }
+
+
+def guardar_backroads(s: dict, event_id: str = None) -> tuple:
+    """
+    Crea o actualiza el evento de un servicio de Backroads.
+    Devuelve (id del evento, link). Si ya existía, lo actualiza en vez de duplicarlo.
+    """
+    if not os.environ.get('GOOGLE_CREDENTIALS_JSON') or not isinstance(s.get('fecha'), date):
+        return None, None
+    cuerpo = _evento_backroads(s)
+    try:
+        service = _get_service()
+        if event_id:
+            try:
+                r = service.events().update(calendarId=CALENDAR_ID, eventId=event_id,
+                                            body=cuerpo).execute()
+                return r.get('id'), r.get('htmlLink')
+            except Exception as e:
+                print(f"[Calendar] El evento de Backroads ya no estaba ({e}), creo uno nuevo")
+        r = service.events().insert(calendarId=CALENDAR_ID, body=cuerpo).execute()
+        return r.get('id'), r.get('htmlLink')
+    except Exception as e:
+        print(f"[Calendar] Error con el servicio de Backroads: {e}")
+        return None, None
+
+
 def add_nota(dia: date, texto: str, pax=None, guide=None) -> tuple:
     """
     Anota algo suelto en el Calendar como evento de día entero: 'entregar orden'.

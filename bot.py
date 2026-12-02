@@ -65,6 +65,8 @@ async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         "/backroads — servicios de Backroads de mañana\n"
         "/avisos — a dónde llegan los avisos diarios\n"
         "/arreglarfechas — igualar el formato de las filas de fecha en DESPACHOS\n"
+        "/sincronizarbackroads — pasar al Calendar y a DESPACHOS todo lo que ya está "
+        "cargado en la planilla de Backroads\n"
         "/version — qué versión del bot está corriendo\n\n"
         "🔔 Los avisos diarios (11 hs y 16 hs) van a llegar a este chat.",
         parse_mode='Markdown'
@@ -958,6 +960,41 @@ async def _handle_borrar_nota(update: Update, nota_id: int):
                                     parse_mode='Markdown')
 
 
+async def _espejar_backroads(s: dict) -> str:
+    """
+    Lleva un servicio de Backroads al Calendar y a la planilla DESPACHOS.
+    Si ya lo había puesto antes, lo actualiza en vez de duplicarlo.
+    Devuelve las líneas para sumarle a la respuesta.
+    """
+    clave = db.backroads_clave(s)
+    guardado = db.get_backroads_sync(clave) or {}
+    lineas = []
+
+    event_id, link = await asyncio.get_event_loop().run_in_executor(
+        None, lambda: calendar_service.guardar_backroads(
+            s, guardado.get('calendar_event_id')))
+    if event_id:
+        ya_estaba = bool(guardado.get('calendar_event_id'))
+        lineas.append(f"📆 [{'Actualizado' if ya_estaba else 'Agregado'} en el Calendar]({link})"
+                      if link else "📆 Guardado en el Calendar")
+    else:
+        lineas.append("⚠️ No pude guardarlo en el Calendar")
+
+    res = await asyncio.get_event_loop().run_in_executor(
+        None, lambda: sheets_service.backroads_a_despachos(s))
+    fila = None
+    if res.get('ok'):
+        fila = res['fila']
+        lineas.append(f"📄 {'Actualizado' if res.get('actualizada') else 'Agregado'} "
+                      f"en DESPACHOS, fila {fila}" +
+                      (" (día nuevo)" if res.get('dia_nuevo') else ''))
+    else:
+        lineas.append(f"⚠️ En DESPACHOS no pude: {res.get('error')}")
+
+    db.set_backroads_sync(clave, event_id, fila)
+    return '\n' + '\n'.join(lineas)
+
+
 async def _handle_backroads(update: Update, datos: dict):
     """Completa un servicio en la planilla de Backroads."""
     if not sheets_service.backroads_disponible():
@@ -979,13 +1016,14 @@ async def _handle_backroads(update: Update, datos: dict):
     resultado = await asyncio.get_event_loop().run_in_executor(
         None, lambda: sheets_service.backroads_completar(
             datos['fecha'], datos.get('grupo'), datos.get('actividad'),
-            datos.get('pax'), datos.get('personal'), datos.get('dietas')))
+            datos.get('pax'), datos.get('personal'), datos.get('dietas'),
+            datos.get('servicio')))
 
     if not resultado.get('ok'):
         texto = f"⚠️ {resultado.get('error')}"
         if resultado.get('opciones'):
             texto += "\n\n" + '\n'.join(f"• {o}" for o in resultado['opciones'])
-            texto += "\n\n_Decime cuál agregando el grupo o la actividad._"
+            texto += "\n\n_Decime cuál agregando el grupo, la actividad o el servicio._"
         await update.message.reply_text(texto, parse_mode='Markdown')
         return
 
@@ -997,9 +1035,12 @@ async def _handle_backroads(update: Update, datos: dict):
         partes.append(f"{datos['personal']} perso")
     for dieta, valor in (datos.get('dietas') or {}).items():
         partes.append(f"{valor} {dieta}")
+
+    espejo = await _espejar_backroads(s)
     await update.message.reply_text(
         f"✅ Completé *{s['grupo']} · {s['actividad'] or 'sin actividad'}* "
-        f"del {s['fecha'].strftime('%d/%m/%Y')} ({s['servicio']}):\n• " + '\n• '.join(partes),
+        f"del {s['fecha'].strftime('%d/%m/%Y')} ({s['servicio']}):\n• " + '\n• '.join(partes)
+        + espejo,
         parse_mode='Markdown')
 
 
@@ -1010,6 +1051,41 @@ async def cmd_backroads(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         None, lambda: sheets_service.backroads_reconfirmacion(fecha))
     await update.message.reply_text(
         texto or f"No hay servicios de Backroads {_como_se_dice(fecha)}.", parse_mode='Markdown')
+
+
+async def cmd_sincronizarbackroads(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    """
+    Pasa al Calendar y a DESPACHOS todos los servicios de Backroads que ya están
+    cargados en su planilla. Sirve para ponerse al día de una sola vez.
+    """
+    desde = _fecha_pedida(ctx) if ctx and ctx.args else date.today()
+    servicios = await asyncio.get_event_loop().run_in_executor(
+        None, lambda: sheets_service.backroads_pendientes(desde))
+    if not servicios:
+        await update.message.reply_text(
+            f"No encontré servicios de Backroads desde el {desde.strftime('%d/%m/%Y')}.")
+        return
+
+    await update.message.reply_text(
+        f"🔄 Pasando {len(servicios)} servicios al Calendar y a DESPACHOS. "
+        "Puede tardar un minuto...")
+
+    hechos, fallados = [], []
+    for s in servicios:
+        try:
+            await _espejar_backroads(s)
+            hechos.append(f"{s['fecha'].strftime('%d/%m')} · {s['grupo']} · "
+                          f"{s['actividad'] or 'sin actividad'}")
+        except Exception as e:
+            logger.error(f"[Backroads] No pude espejar {s}: {e}")
+            fallados.append(f"{s['fecha'].strftime('%d/%m')} · {s['actividad']}")
+
+    texto = f"✅ Listo, {len(hechos)} servicios:\n• " + '\n• '.join(hechos[:40])
+    if len(hechos) > 40:
+        texto += f"\n_...y {len(hechos) - 40} más._"
+    if fallados:
+        texto += "\n\n⚠️ No pude con:\n• " + '\n• '.join(fallados)
+    await update.message.reply_text(texto, parse_mode='Markdown')
 
 
 async def cmd_testbackroads(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
@@ -1214,7 +1290,7 @@ async def handle_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     )
 
 
-VERSION = "v16 — 30/11/2026"
+VERSION = "v17 — 02/12/2026"
 NOVEDADES = [
     "Mensajes largos con todos los datos juntos",
     "Varias reservas en un mismo mensaje",
@@ -1311,6 +1387,7 @@ def main():
     app.add_handler(CommandHandler("testdespachos", cmd_testdespachos))
     app.add_handler(CommandHandler("arreglarfechas", cmd_arreglarfechas))
     app.add_handler(CommandHandler("backroads",     cmd_backroads))
+    app.add_handler(CommandHandler("sincronizarbackroads", cmd_sincronizarbackroads))
     app.add_handler(CommandHandler("testbackroads", cmd_testbackroads))
     app.add_handler(CommandHandler("testcal",   cmd_testcal))
     app.add_handler(CommandHandler("testdrive", cmd_testdrive))

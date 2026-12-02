@@ -146,6 +146,21 @@ BACKROADS_GRUPOS = {
     'easygoing': 'Easygoing', 'easy': 'Easygoing',
     'regular': 'Regular',
 }
+# Las actividades y servicios tal como están escritos en la planilla de Backroads.
+# Sirven para saber de qué fila habla el mensaje cuando hay varias el mismo día.
+BACKROADS_ACTIVIDADES = {
+    'valle encantado': 'Valle Encantado', 'valle': 'Valle Encantado',
+    'cerro otto': 'Cerro Otto', 'otto': 'Cerro Otto',
+    'cerro goye': 'Cerro Goye', 'goye': 'Cerro Goye',
+    'challhuaco': 'Challhuaco', 'challu': 'Challhuaco',
+    'pampa linda': 'Pampa Linda', 'pampa': 'Pampa Linda',
+    'mtb': 'MTB', 'mountain bike': 'MTB', 'bici': 'MTB',
+}
+BACKROADS_SERVICIOS = {
+    'choferes': 'Choferes', 'chofer': 'Choferes',
+    'curanto': 'Curanto', 'eepp': 'EEPP',
+    'blt': 'BLT',
+}
 DIETAS_BACKROADS = {
     'veggie': 'veggie', 'vegetariano': 'veggie', 'vegetarianos': 'veggie', 'vegetariana': 'veggie',
     'vegan': 'vegan', 'vegano': 'vegan', 'veganos': 'vegan', 'vegana': 'vegan',
@@ -181,10 +196,23 @@ def parse_backroads(text: str) -> dict | None:
         m = re.search(r'\bson\s+(\d+)\b', t)
         pax = int(m.group(1)) if m else None
 
+    # La actividad y el servicio no se cargan: sirven para saber de qué fila habla
+    # el mensaje cuando hay más de un servicio el mismo día.
+    actividad = servicio = None
+    for clave in sorted(BACKROADS_ACTIVIDADES, key=len, reverse=True):
+        if re.search(rf'\b{re.escape(clave)}\b', t):
+            actividad = BACKROADS_ACTIVIDADES[clave]
+            break
+    for clave in sorted(BACKROADS_SERVICIOS, key=len, reverse=True):
+        if re.search(rf'\b{re.escape(clave)}\b', t):
+            servicio = BACKROADS_SERVICIOS[clave]
+            break
+
     return {
         'fecha': detect_date(text),
         'grupo': grupo,
-        'actividad': detect_activity(text) and None,   # la actividad ya está en la planilla
+        'actividad': actividad,
+        'servicio': servicio,
         'pax': pax,
         'personal': personal,
         'dietas': dietas,

@@ -65,6 +65,15 @@ def init_db():
                 value TEXT
             )
         ''')
+        # Qué servicio de Backroads ya está espejado en el Calendar y en DESPACHOS
+        conn.execute('''
+            CREATE TABLE IF NOT EXISTS backroads_sync (
+                clave             TEXT PRIMARY KEY,
+                calendar_event_id TEXT,
+                despacho_fila     INTEGER,
+                updated_at        TEXT DEFAULT (datetime('now'))
+            )
+        ''')
         # Notas sueltas: no son salidas, solo cosas para acordarse ese día
         conn.execute('''
             CREATE TABLE IF NOT EXISTS notas (
@@ -219,6 +228,33 @@ def get_excursion(exc_id: int):
     with get_conn() as conn:
         row = conn.execute('SELECT * FROM excursions WHERE id=?', (exc_id,)).fetchone()
     return dict(row) if row else None
+
+
+# ── Espejo de Backroads ───────────────────────────────────────────────────────
+
+def backroads_clave(s: dict) -> str:
+    fecha = s.get('fecha')
+    fecha = fecha.isoformat() if hasattr(fecha, 'isoformat') else str(fecha)
+    return '|'.join([fecha, str(s.get('grupo') or ''),
+                     str(s.get('actividad') or ''), str(s.get('servicio') or '')])
+
+
+def get_backroads_sync(clave: str):
+    with get_conn() as conn:
+        row = conn.execute('SELECT * FROM backroads_sync WHERE clave=?', (clave,)).fetchone()
+    return dict(row) if row else None
+
+
+def set_backroads_sync(clave: str, calendar_event_id=None, despacho_fila=None):
+    with get_conn() as conn:
+        conn.execute(
+            '''INSERT INTO backroads_sync (clave, calendar_event_id, despacho_fila)
+               VALUES (?,?,?)
+               ON CONFLICT(clave) DO UPDATE SET
+                 calendar_event_id = COALESCE(excluded.calendar_event_id, calendar_event_id),
+                 despacho_fila     = COALESCE(excluded.despacho_fila, despacho_fila),
+                 updated_at        = datetime('now')''',
+            (clave, calendar_event_id, despacho_fila))
 
 
 # ── Notas sueltas ─────────────────────────────────────────────────────────────

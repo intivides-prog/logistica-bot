@@ -645,7 +645,8 @@ def backroads_servicios(fecha: date) -> list:
 
 
 def backroads_completar(fecha: date, grupo: str = None, actividad: str = None,
-                        pax=None, personal=None, dietas: dict = None) -> dict:
+                        pax=None, personal=None, dietas: dict = None,
+                        servicio: str = None) -> dict:
     """
     Completa pasajeros, personal y dietas de un servicio ya cargado.
     Devuelve {'ok', 'fila', 'servicio', 'error', 'opciones'}.
@@ -664,6 +665,10 @@ def backroads_completar(fecha: date, grupo: str = None, actividad: str = None,
         if actividad:
             a = _sin_tildes(actividad)
             filtradas = [f for f in candidatas if a in _sin_tildes(f['actividad'])]
+            candidatas = filtradas or candidatas
+        if servicio:
+            s = _sin_tildes(servicio)
+            filtradas = [f for f in candidatas if s in _sin_tildes(f['servicio'])]
             candidatas = filtradas or candidatas
         if len(candidatas) > 1:
             return {'ok': False, 'error': 'Hay más de un servicio ese día.',
@@ -689,7 +694,14 @@ def backroads_completar(fecha: date, grupo: str = None, actividad: str = None,
         service.spreadsheets().values().update(
             spreadsheetId=planilla_id, range=f"'{hoja}'!A{fila['nro']}:O{fila['nro']}",
             valueInputOption='USER_ENTERED', body={'values': [actual]}).execute()
-        return {'ok': True, 'fila': fila['nro'], 'servicio': fila}
+
+        # Cómo queda la fila después de escribir, para espejarla en DESPACHOS y el Calendar
+        final = dict(fila)
+        final['pax'] = str(actual[BACKROADS_COLUMNAS['pax']]).strip()
+        final['personal'] = str(actual[BACKROADS_COLUMNAS['personal']]).strip()
+        final['dietas'] = {d: str(actual[BACKROADS_COLUMNAS[d]]).strip()
+                           for d in BACKROADS_DIETAS}
+        return {'ok': True, 'fila': fila['nro'], 'servicio': final}
     except Exception as e:
         logger.error(f"[Backroads] No pude completar: {e}")
         return {'ok': False, 'error': str(e)[:200]}
@@ -719,6 +731,99 @@ def backroads_reconfirmacion(fecha: date) -> str | None:
         lineas.append('')
         lineas.append('⚠️ _Sin pasajeros cargados: ' + ' · '.join(faltan) + '_')
     return '\n'.join(lineas)
+
+
+def backroads_dietas_texto(s: dict) -> str:
+    """Las restricciones de un servicio, en corto: '2 veggie - 1 vegan'."""
+    partes = [f"{v} {d}" for d, v in (s.get('dietas') or {}).items()
+              if d != 'regular' and v and str(v) not in ('-', '0')]
+    return ' - '.join(partes)
+
+
+def backroads_cliente(s: dict) -> str:
+    """Cómo se identifica el servicio en la columna Cliente de DESPACHOS."""
+    return f"Backroads {s.get('grupo')}".strip() if s.get('grupo') else 'Backroads'
+
+
+def backroads_fila_despachos(s: dict) -> list:
+    """La fila que le corresponde a un servicio de Backroads en DESPACHOS."""
+    pax = str(s.get('pax') or '').strip()
+    personal = str(s.get('personal') or '').strip()
+    cantidad = pax
+    if pax and personal:
+        cantidad = f"{pax} + {personal} perso"
+    elif personal and not pax:
+        cantidad = f"{personal} perso"
+
+    detalle = ' '.join(p for p in (pax, (s.get('servicio') or '').upper()) if p).strip()
+    if personal:
+        detalle = f"{detalle} + {personal} perso".strip(' +')
+    dietas = backroads_dietas_texto(s)
+    if dietas:
+        detalle += f" ({dietas})"
+
+    return [
+        '',                                           # Horario entrega
+        backroads_cliente(s),                         # Cliente
+        cantidad,                                     # Cantidad pax
+        '',                                           # Hotel
+        (s.get('actividad') or '').upper(),           # Actividad
+        detalle,                                      # Detalles
+        '',                                           # Guía
+        '',                                           # Transporte
+        '',                                           # Observaciones
+    ]
+
+
+def backroads_a_despachos(s: dict) -> dict:
+    """
+    Pone (o actualiza) el servicio de Backroads en la planilla DESPACHOS.
+    Lo busca por cliente + actividad dentro del día, así no duplica cuando
+    completás los datos en dos mensajes distintos.
+    """
+    if not disponible():
+        return {'ok': False, 'error': 'La planilla DESPACHOS no está configurada.'}
+    fecha = _como_fecha(s.get('fecha'))
+    if not fecha:
+        return {'ok': False, 'error': 'El servicio no tiene fecha.'}
+
+    nueva = backroads_fila_despachos(s)
+    cliente = _sin_tildes(nueva[1]).strip()
+    actividad = _sin_tildes(nueva[4]).strip()
+    planilla_id = _id_planilla()
+    try:
+        service = _servicio()
+        hoja, _ = _primera_hoja(service, planilla_id)
+        valores = _leer_todo(service, planilla_id, hoja)
+        bloque = next((b for b in _mapa_de_dias(valores) if b['fecha'] == fecha), None)
+
+        if bloque and bloque['ultima']:
+            for nro in range(bloque['primera'], bloque['ultima'] + 1):
+                if nro - 1 >= len(valores):
+                    break
+                celdas = list(valores[nro - 1]) + [''] * 9
+                if (_sin_tildes(celdas[1]).strip() == cliente
+                        and _sin_tildes(celdas[4]).strip() == actividad):
+                    _escribir(service, planilla_id, hoja, nro, nueva)
+                    return {'ok': True, 'fila': nro, 'actualizada': True}
+
+        return escribir_en_dia(fecha, nueva)
+    except Exception as e:
+        logger.error(f"[Despachos] No pude espejar el servicio de Backroads: {e}")
+        return {'ok': False, 'error': str(e)[:200]}
+
+
+def backroads_pendientes(desde: date) -> list:
+    """Todos los servicios de Backroads desde una fecha en adelante."""
+    if not backroads_disponible():
+        return []
+    try:
+        _, _, _, valores = _leer_backroads()
+        filas = [f for f in _backroads_filas(valores) if f['fecha'] >= desde]
+        return sorted(filas, key=lambda f: (f['fecha'], f['grupo'], f['actividad']))
+    except Exception as e:
+        logger.error(f"[Backroads] No pude leer la planilla: {e}")
+        return []
 
 
 def backroads_check() -> list:

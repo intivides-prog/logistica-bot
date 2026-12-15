@@ -154,6 +154,10 @@ BACKROADS_ACTIVIDADES = {
     'cerro goye': 'Cerro Goye', 'goye': 'Cerro Goye',
     'challhuaco': 'Challhuaco', 'challu': 'Challhuaco',
     'pampa linda': 'Pampa Linda', 'pampa': 'Pampa Linda',
+    'cerro huinca': 'Cerro Huinca', 'huinca': 'Cerro Huinca',
+    'cerro centinela': 'Cerro Centinela', 'centinela': 'Cerro Centinela',
+    'cerro llao llao': 'Cerro Llao Llao', 'llao llao': 'Cerro Llao Llao',
+    'rafting': 'Rafting',
     'mtb': 'MTB', 'mountain bike': 'MTB', 'bici': 'MTB',
 }
 BACKROADS_SERVICIOS = {

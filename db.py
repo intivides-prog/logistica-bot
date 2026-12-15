@@ -173,7 +173,8 @@ def append_restrictions(exc_id: int, new_restrictions: str) -> str:
     with get_conn() as conn:
         row = conn.execute('SELECT dietary_restrictions FROM excursions WHERE id=?', (exc_id,)).fetchone()
         existing = row['dietary_restrictions'] if row and row['dietary_restrictions'] else ''
-        combined = ', '.join(filter(None, [existing, new_restrictions]))
+        import parser as _p
+        combined = _p.combinar_restricciones(existing, new_restrictions) or new_restrictions
         conn.execute('UPDATE excursions SET dietary_restrictions=? WHERE id=?', (combined, exc_id))
     return combined
 

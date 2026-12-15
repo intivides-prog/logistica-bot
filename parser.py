@@ -161,12 +161,6 @@ BACKROADS_SERVICIOS = {
     'curanto': 'Curanto', 'eepp': 'EEPP',
     'blt': 'BLT',
 }
-DIETAS_BACKROADS = {
-    'veggie': 'veggie', 'vegetariano': 'veggie', 'vegetarianos': 'veggie', 'vegetariana': 'veggie',
-    'vegan': 'vegan', 'vegano': 'vegan', 'veganos': 'vegan', 'vegana': 'vegan',
-    'pescetarian': 'pescetarian', 'pescatariano': 'pescetarian', 'pescatarianos': 'pescetarian',
-    'pescetariano': 'pescetarian', 'regular': 'regular', 'regulares': 'regular',
-}
 
 
 def detect_opciones_bl(t: str) -> dict:
@@ -208,15 +202,17 @@ def parse_backroads(text: str) -> dict | None:
             break
 
     dietas = {}
-    for m in re.finditer(r'(\d+)\s*([a-z]+)', t):
-        clave = DIETAS_BACKROADS.get(m.group(2))
-        if clave:
-            dietas[clave] = int(m.group(1))
+    for m in re.finditer(r'(\d+)\s*(regular(?:es)?)\b', t):
+        dietas['regular'] = int(m.group(1))
+    leidas = parse_restricciones(text) or ''
+    for m in re.finditer(r'(\d+)x\s+(vegetariano|vegano|pescetariano)/a', leidas):
+        dietas[{'vegetariano': 'veggie', 'vegano': 'vegan',
+                'pescetariano': 'pescetarian'}[m.group(2)]] = int(m.group(1))
 
     personal = detect_personal(text)
     pax = detect_pax(text)
     if pax is None:
-        m = re.search(r'\bson\s+(\d+)\b', t)
+        m = re.search(r'\bson\s+(\d+)\b(?!\s*(?:x\s*)?(?:veg|celi|pesc|pesca|diab|alerg|intoler|sin\s|kosher|halal|menor|nin|chic|perso|bl\b|box))', t)
         pax = int(m.group(1)) if m else None
 
     opciones = detect_opciones_bl(t)
@@ -332,46 +328,224 @@ def _n(m, g=1):
 # Palabras clave para detección rápida en parse_update
 DIET_KEYWORDS = (
     r'restrict|vegetar|veggie|vegan|pescatar|celi[aá]c|gluten|tacc|'
-    r'lactosa|al[eé]rgic|diab[eé]t|frutos?\s+secos?|mariscos?|kosher|halal'
+    r'lactosa|al[eé]rgi|alergi|intoleran|diab[eé]t|frutos?\s+secos?|mariscos?|kosher|halal|'
+    r'no\s+come[n]?\s'
 )
 
-DIET_PATTERNS = [
-    # vegetariano / veggie
-    (rf'{_NUM}\s*(?:vegetarian[oa]s?|veggies?)',    lambda m: f"{_n(m)}x vegetariano/a"),
-    (r'un[ao]?\s+(?:vegetarian[oa]|veggie)',         lambda m: "1x vegetariano/a"),
-    # vegano (estricto)
-    (rf'{_NUM}\s*vegan[oa]s?',                       lambda m: f"{_n(m)}x vegano/a"),
-    (r'un[ao]?\s+vegan[oa]',                         lambda m: "1x vegano/a"),
-    # pescatariano
-    (rf'{_NUM}\s*pescatarian[oa]s?',                 lambda m: f"{_n(m)}x pescatariano/a"),
-    (r'un[ao]?\s+pescatarian[oa]',                   lambda m: "1x pescatariano/a"),
-    # celíaco / sin TACC / gluten free
-    (rf'{_NUM}\s*celi[aá]c[oa]s?',                   lambda m: f"{_n(m)}x celíaco/a (sin TACC)"),
-    (r'un[ao]?\s+celi[aá]c[oa]',                     lambda m: "1x celíaco/a (sin TACC)"),
-    (rf'{_NUM}\s*sin\s+tacc',                         lambda m: f"{_n(m)}x sin TACC"),
-    (r'sin\s+tacc',                                   lambda m: "1x sin TACC"),
-    (rf'{_NUM}\s*(?:sin\s+gluten|gluten\s*free)',     lambda m: f"{_n(m)}x sin gluten"),
-    (r'(?:sin\s+gluten|gluten\s*free)',               lambda m: "1x sin gluten"),
-    # sin lactosa
-    (rf'{_NUM}\s*sin\s+lactosa',                      lambda m: f"{_n(m)}x sin lactosa"),
-    (r'sin\s+lactosa',                                lambda m: "1x sin lactosa"),
-    # diabético
-    (rf'{_NUM}\s*diab[eé]tic[oa]s?',                 lambda m: f"{_n(m)}x diabético/a"),
-    (r'un[ao]?\s+diab[eé]tic[oa]',                   lambda m: "1x diabético/a"),
-    # alergia a frutos secos
-    (r'alergi[ao]\s+(?:a\s+)?frutos?\s+secos?',      lambda m: "alergia frutos secos"),
-    (r'frutos?\s+secos?',                             lambda m: "alergia frutos secos"),
-    # alergia a mariscos
-    (r'alergi[ao]\s+(?:a\s+)?mariscos?',             lambda m: "alergia mariscos"),
-    (r'alergi[ao]\s+(?:a\s+)?nueces?',               lambda m: "alergia nueces"),
-    # alergia genérica
-    (rf'{_NUM}\s*al[eé]rgic[oa]s?\s+a\s+(\w+)',      lambda m: f"{_n(m)}x alergia a {m.group(2)}"),
-    (rf'{_NUM}\s*al[eé]rgic[oa]s?',                  lambda m: f"{_n(m)}x alergia"),
-    (r'un[ao]?\s+al[eé]rgic[oa]',                    lambda m: "1x alergia"),
-    # kosher / halal
-    (r'kosher',                                       lambda m: "kosher"),
-    (r'halal',                                        lambda m: "halal"),
+
+
+# ── Lectura de restricciones ─────────────────────────────────────────────────
+# El mensaje se parte en ítems (por comas, "y", punto y coma, renglones o antes de
+# cada número) y en cada ítem se busca la restricción con su cantidad, delante
+# ("2 celíacos", "dos veganas", "2 pax vegetarianos") o detrás ("veggie x2",
+# "vegetarianos: 2"). Lo que va después de "Restricciones:" se guarda entero:
+# si un ítem no se reconoce ("sin cebolla", "alergia a la frutilla"), queda
+# escrito tal cual en vez de perderse.
+
+_NUM_R = r'(\d{1,2}|un[ao]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez)'
+_QUIENES = (r'(?:\s*x)?(?:\s+(?:pax|personas?|pasajer[oa]s?|chicos?|ni[nñ]os?|'
+            r'adultos?|de\s+ell[oa]s|son|es|people|guests?))?\s*')
+_DESPUES = r'\s*(?::|=|x|\(|-)\s*(\d{1,2})\b\)?'
+
+# (etiqueta, patrón). El orden importa: lo más específico primero.
+RESTRICCIONES = [
+    ('celíaco/a (sin TACC)', r'celiac[oa]s?(?:\s*\(?\s*(?:sin\s+tacc|sin\s+gluten)\s*\)?)?|celiacs?'),
+    ('sin TACC',             r'sin\s+tacc|sin\s+gluten|gluten[\s-]*free|libres?\s+de\s+gluten|'
+                             r'intolerantes?\s+al\s+gluten|intolerancia\s+al\s+gluten|no\s+(?:come|comen|puede)\s+gluten'),
+    ('vegano/a',             r'vegan[oa]s?|vegans?'),
+    ('pescetariano/a',       r'pesc[ae]tarian[oa]s?|pesc[ae]tarians?'),
+    ('vegetariano/a',        r'vegetarian[oa]s?|vegetarians?|veggies?|no\s+(?:come|comen)\s+carnes?'),
+    ('sin lactosa',          r'sin\s+lactosa|intolerantes?\s+a\s+la\s+lactosa|intolerancia\s+a\s+la\s+lactosa|'
+                             r'lactose[\s-]*free|dairy[\s-]*free|sin\s+lacteos|no\s+(?:come|comen|toma|toman)\s+lacteos'),
+    ('diabético/a',          r'diabetic[oa]s?|diabetics?|sin\s+azucar'),
+    ('kosher',               r'kosher'),
+    ('halal',                r'halal'),
 ]
+_NUM_PALABRA = {'un': 1, 'uno': 1, 'una': 1, 'dos': 2, 'tres': 3, 'cuatro': 4, 'cinco': 5,
+                'seis': 6, 'siete': 7, 'ocho': 8, 'nueve': 9, 'diez': 10}
+_ALIMENTO_EN = {'nuts': 'frutos secos', 'nut': 'frutos secos', 'tree nuts': 'frutos secos',
+                'peanut': 'maní', 'peanuts': 'maní', 'shellfish': 'mariscos', 'seafood': 'mariscos',
+                'egg': 'huevo', 'eggs': 'huevo', 'dairy': 'lácteos', 'fish': 'pescado',
+                'mani': 'maní', 'lacteos': 'lácteos', 'sesamo': 'sésamo', 'nuez': 'nueces'}
+# Alergias e intolerancias con lo que no pueden comer: "alérgico a la frutilla", "nut allergy"
+_ALERGIA = [
+    r'(?:alergi[ao]s?|alergic[oa]s?|intolerantes?|intolerancias?)\s+(?:a\s+(?:la|los|las|el)\s+|al\s+|a\s+|de\s+|con\s+)?(.+)',
+    r'(.+?)\s+allerg(?:y|ies|ic)\b',
+    r'allergic\s+to\s+(.+)',
+]
+# Lo que no come: "sin cebolla", "no come cerdo"
+_NO_COME = r'(?:sin|no\s+(?:come|comen|puede\s+comer|pueden\s+comer|eats?)|no)\s+(.+)'
+# Lo que no es restricción aunque aparezca en el mismo ítem
+_RUIDO = r'\b(?:pax|guia|hotel|chofer|conductor|agencia|nombre|reserva|kayak|trekking|salida|hs)\b'
+# Dónde arranca la lista de restricciones escrita a mano
+_ROTULO = r'\b(?:restricci\w*|dietas?|diet(?:ary)?|men[uú]s?\s+especial\w*)\s*(?:alimentari\w*\s*)?(?:son|ahora\s+son|quedan|=|:|-)?\s*:?\s*'
+# Dónde termina: otro dato de la salida
+_FIN_ROTULO = (r'\s*(?:\n|\b(?:gu[ií]a|hotel|chofer|conductor|agencia|nombre|reserva|hora|talles?|'
+               r'pax)\b\s*[:=]|\b(?:en|para|del|de\s+la|al)\s+(?:el\s+|la\s+)?(?:kayak|trek\w*|tronador|'
+               r'salida|reserva|valle)\b)')
+
+
+def _a_numero(v) -> int | None:
+    if not v:
+        return None
+    v = v.strip().lower()
+    return int(v) if v.isdigit() else _NUM_PALABRA.get(v)
+
+
+def _items(t: str) -> list:
+    """Parte un texto en ítems de restricción."""
+    partes = re.split(r'\s*(?:,|;|\n|\.\s|\s+y\s+|\s+e\s+|\s+and\s+|\s+\+\s+|\s+/\s+)\s*', t)
+    items = []
+    for p in partes:
+        # "1 vegetariano 1 celiaco": un número nuevo arranca otro ítem
+        items += [x for x in re.split(r'\s+(?=(?:\d{1,2}|un[ao]?|dos|tres|cuatro|cinco)\s*x?\s+[a-z])', p) if x]
+    return [i.strip(' .:-') for i in items if i.strip(' .:-')]
+
+
+def _cuanto(item: str, m, pax) -> tuple:
+    """La cantidad de una restricción dentro de su ítem: detrás, delante, 'todos' o 1."""
+    despues = re.match(_DESPUES, item[m.end():])
+    if despues:
+        return int(despues.group(1)), m.end() + despues.end()
+    antes = re.search(rf'\b{_NUM_R}{_QUIENES}$', item[:m.start()])
+    if antes:
+        return _a_numero(antes.group(1)) or 1, m.end()
+    if pax and re.search(r'\btod[oa]s\b|\ball\b', item[:m.start()]):
+        return pax, m.end()
+    return 1, m.end()
+
+
+def _sin_cantidad(item: str) -> tuple:
+    """'2x sin cebolla' → (2, 'sin cebolla'); 'sin cebolla (2)' → (2, 'sin cebolla')."""
+    n = 1
+    m = re.match(rf'{_NUM_R}{_QUIENES}', item)
+    if m and m.group(1):
+        n = _a_numero(m.group(1)) or 1
+        item = item[m.end():]
+    m = re.search(rf'{_DESPUES}\s*$', item)
+    if m:
+        n = int(m.group(1))
+        item = item[:m.start()]
+    return n, item.strip(' .:-')
+
+
+def parse_restricciones_detalle(text: str, pax: int | None = None) -> tuple:
+    """
+    Devuelve (restricciones, dudosas): el texto en el formato del bot
+    ("2x celíaco/a (sin TACC), 1x alergia a frutilla") y la lista de ítems que
+    no se reconocieron y se dejaron tal cual (para pedir ayuda a la IA).
+    """
+    t = _sin_tildes(text or '').lower()
+    # Fechas y horas no son cantidades: "20/12 veggie" no son 12 veggies
+    t = re.sub(r'\b\d{1,2}[/:.-]\d{1,2}(?:[/:.-]\d{2,4})?\b|\b\d+\s*(?:hs|h)\b', ' § ', t)
+
+    # La parte después de "Restricciones:" se lee entera; el resto, solo lo que se reconoce
+    rot = re.search(_ROTULO, t)
+    libre, resto = '', t
+    if rot and rot.end() < len(t):
+        cola = t[rot.end():]
+        fin = re.search(_FIN_ROTULO, cola)
+        libre = cola[:fin.start()] if fin else cola
+        resto = t[:rot.start()] + ' , ' + (cola[fin.start():] if fin else '')
+        if re.fullmatch(r'\s*(?:ninguna?|no|-|nada|sin)?\s*', libre):
+            libre = ''
+
+    cuentas, orden, dudosas = {}, [], []
+
+    def sumar(etiqueta, n):
+        if etiqueta not in cuentas:
+            cuentas[etiqueta] = 0
+            orden.append(etiqueta)
+        cuentas[etiqueta] += n
+
+    def leer(item: str, es_libre: bool, previa: str | None):
+        """Lee un ítem. Devuelve la etiqueta de alergia si la hubo (para 'a nueces y maní')."""
+        hallado = False
+        # Dietas conocidas: puede haber más de una en el ítem ("celíaco vegetariano")
+        for etiqueta, termino in RESTRICCIONES:
+            while (m := re.search(rf'\b(?:{termino})\b', item)):
+                n, hasta = _cuanto(item, m, pax)
+                sumar(etiqueta, n)
+                item = item[:m.start()] + ' ' * (hasta - m.start()) + item[hasta:]
+                hallado = True
+        n, cuerpo = _sin_cantidad(item.strip())
+        cuerpo = re.sub(r'\s*§\s*', ' ', cuerpo).strip()
+        if not cuerpo:
+            return None
+        for pat in _ALERGIA:
+            m = re.search(pat, cuerpo)
+            if m:
+                comida = _ALIMENTO_EN.get(m.group(1).strip(), m.group(1).strip())
+                if comida and not re.search(_RUIDO, comida) and len(comida.split()) <= 4:
+                    sumar(f"alergia a {comida}", n)
+                    return 'alergia'
+        m = re.fullmatch(_NO_COME, cuerpo)
+        if m and not re.search(_RUIDO, m.group(1)) and len(m.group(1).split()) <= 4 \
+                and (es_libre or re.match(r'no\s+(?:come|comen|puede|pueden|eats?)\b', cuerpo)):
+            sumar(f"sin {_ALIMENTO_EN.get(m.group(1), m.group(1))}", n)
+            return None
+        con_numero = bool(re.match(rf'\s*{_NUM_R}\b', item))
+        if previa == 'alergia' and not con_numero and len(cuerpo.split()) <= 3 \
+                and not re.search(_RUIDO, cuerpo):
+            sumar(f"alergia a {_ALIMENTO_EN.get(cuerpo, cuerpo)}", n)   # "alergia a nueces y maní"
+            return 'alergia'
+        if es_libre and not hallado and not re.search(_RUIDO, cuerpo):
+            sumar(cuerpo, n)              # no lo conozco: queda escrito tal cual
+            dudosas.append(cuerpo)
+        return None
+
+    previa = None
+    for item in _items(libre):
+        previa = leer(item, True, previa)
+    previa = None
+    for item in _items(resto):
+        previa = leer(item, False, previa)
+
+    if not cuentas:
+        return None, []
+    partes = [f"{cuentas[e]}x {e}" for e in orden]
+    return ', '.join(partes), dudosas
+
+
+def _contar_restricciones(valor: str) -> list:
+    """'2x vegano/a, kosher' → [('vegano/a', 2), ('kosher', 1)]."""
+    out = []
+    for parte in re.split(r'\s*,\s*', valor or ''):
+        parte = parte.strip()
+        if not parte or parte.lower() in ('ninguna', 'ninguno', '-'):
+            continue
+        m = re.match(r'(\d+)\s*x\s+(.+)', parte)
+        out.append((m.group(2).strip(), int(m.group(1))) if m else (parte, 1))
+    return out
+
+
+def combinar_restricciones(antes: str, nuevas: str, sumar: bool = True) -> str | None:
+    """
+    Junta dos listas sin repetir: 'agregá 1 celíaco' a '1x celíaco/a (sin TACC)'
+    da '2x celíaco/a (sin TACC)' (sumar=True). Con sumar=False la cantidad nueva
+    reemplaza a la vieja, para cuando se corrige un borrador ("son 2 vegetarianos").
+    """
+    total = {}
+    for etiqueta, n in _contar_restricciones(antes):
+        total[etiqueta] = total.get(etiqueta, 0) + n
+    for etiqueta, n in _contar_restricciones(nuevas):
+        total[etiqueta] = (total.get(etiqueta, 0) + n) if sumar else n
+    if not total:
+        return None
+    return ', '.join(f"{n}x {e}" for e, n in total.items())
+
+
+def parse_restricciones(text: str, pax: int | None = None) -> str | None:
+    """
+    Lee las restricciones alimentarias de un mensaje, con su cantidad:
+      "2 celíacos y 1 vegano"           → "2x celíaco/a (sin TACC), 1x vegano/a"
+      "dos veganas, una vegetariana"     → "2x vegano/a, 1x vegetariano/a"
+      "vegetarianos: 2, celiacos: 1"     → "2x vegetariano/a, 1x celíaco/a (sin TACC)"
+      "1 alérgico a frutos secos"        → "1x alergia a frutos secos"
+      "Restricciones: sin cebolla"       → "1x sin cebolla"
+    Sin número cuenta 1. Si la misma restricción aparece dos veces, suma.
+    """
+    return parse_restricciones_detalle(text, pax)[0]
 
 
 # ══ Detectores reutilizables (reglas) ════════════════════════════════════════
@@ -452,9 +626,9 @@ def detect_pax(text: str):
     for pat in (r'(\d+)\s*(?:pax|personas?|pasajeros?|pasaj|pers\b|pp\b|px\b)',
                 r'\bx\s?(\d+)\b',
                 r'\b(\d+)\s*x\b',
-                r'\bson\s+(\d+)\b',
+                r'\bson\s+(\d+)\b(?!\s*(?:x\s*)?(?:veg|celi|pesc|pesca|diab|alerg|intoler|sin\s|kosher|halal|menor|nin|chic|perso|bl\b|box))',
                 r'\bgrupo\s+de\s+(\d+)\b',
-                r'\b(?:para|de)\s+(\d+)(?!\s*[/:hd])\b'):
+                r'\b(?:para|de)\s+(\d+)(?!\s*[/:hd-])\b'):
         m = re.search(pat, t)
         if m:
             return int(m.group(1))
@@ -512,6 +686,20 @@ def find_all_dates(text: str, today: date | None = None) -> list:
         else:
             d = _infer_year(day, month, today)
             if d: found.append((m.start(), d))
+    # "20-12" o "20-12-2026", pero no rangos de horas ("9-13 hs") ni de pax ("2-3 pax")
+    for m in re.finditer(r'(?<![\d/-])\b(\d{1,2})-(\d{1,2})(?:-(\d{2,4}))?\b(?![\d/-]|\s*(?:hs?\b|horas?|:|pax|personas?))', t):
+        day, month = int(m.group(1)), int(m.group(2))
+        if not (1 <= day <= 31 and 1 <= month <= 12):
+            continue
+        if m.group(3):
+            y = int(m.group(3)); y = y + 2000 if y < 100 else y
+            try:
+                found.append((m.start(), date(y, month, day)))
+            except ValueError:
+                pass
+        else:
+            d = _infer_year(day, month, today)
+            if d: found.append((m.start(), d))
     for m in re.finditer(r'\b(\d{1,2})\s+de\s+([a-z]+)', t):
         month = MONTHS_ES.get(m.group(2))
         if month:
@@ -555,15 +743,24 @@ def detect_hora_entrega(text: str):
 
 
 def detect_hora(text: str):
-    t = _sin_tildes(text)
-    m = (re.search(r'\b(\d{1,2})[:.](\d{2})\s*(?:hs?|horas)?\b', t)
-         or re.search(r'\b(\d{1,2})\s*(?:hs|h|horas)\b', t)
-         or re.search(r'\ba\s+las\s+(\d{1,2})\b', t))
-    if not m:
-        return None
-    h = int(m.group(1))
-    mins = m.group(2) if m.lastindex and m.lastindex >= 2 else '00'
-    if h > 23:
+    t = _sin_tildes(text).lower()
+    h = mins = None
+    m = re.search(r'\b(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)(?!\w)', t)
+    if m:                                             # "9 am", "2.30pm"
+        h, mins = int(m.group(1)), m.group(2) or '00'
+        if m.group(3).startswith('p') and h < 12:
+            h += 12
+        elif m.group(3).startswith('a') and h == 12:
+            h = 0
+    else:
+        m = (re.search(r'\b(\d{1,2})[:.](\d{2})\s*(?:hs?|horas)?\b', t)
+             or re.search(r'\b(\d{1,2})\s*(?:hs|h|horas)\b', t)
+             or re.search(r'\ba\s+las\s+(\d{1,2})\b', t)
+             or re.search(r'\bhora(?:rio)?\s*:?\s*(\d{1,2})\b(?![/-]\d)', t))   # "hora 9", "horario: 8"
+        if m:
+            h = int(m.group(1))
+            mins = m.group(2) if m.lastindex and m.lastindex >= 2 else '00'
+    if h is None or h > 23 or int(mins) > 59:
         return None
     return f"{h}:{mins} hs"
 
@@ -868,8 +1065,13 @@ def merge_followup(text: str, pending: dict) -> dict | None:
         if ex not in (merged.get('extras') or []):
             merged['extras'] = (merged.get('extras') or []) + [ex]; changed = True
     if new.get('dietary_restrictions'):
-        merged['dietary_restrictions'] = ', '.join(filter(None, [pending.get('dietary_restrictions'),
-                                                                 new['dietary_restrictions']]))
+        if re.search(r'\b(?:restricci\w*|dietas?)\b', _sin_tildes(t).lower()):
+            # "Restricciones: ..." manda la lista entera: reemplaza la anterior
+            merged['dietary_restrictions'] = new['dietary_restrictions']
+        else:
+            # Suma lo nuevo; si repite una restricción, vale la cantidad nueva
+            merged['dietary_restrictions'] = combinar_restricciones(
+                pending.get('dietary_restrictions'), new['dietary_restrictions'], sumar=False)
         changed = True
     # Número suelto ("5") cuando falta la cantidad de pax
     if not pending.get('pax') and re.fullmatch(r'\d{1,2}', t):
@@ -895,7 +1097,6 @@ def update_is_complete(upd: dict) -> bool:
 
 
 def parse_message(text: str) -> dict:
-    t = text.lower().strip()
     result = {}
 
     # ── Actividad ────────────────────────────────────────────────────────────
@@ -947,12 +1148,7 @@ def parse_message(text: str) -> dict:
             result['site'] = None
 
     # ── Restricciones alimentarias ────────────────────────────────────────────
-    restrictions = []
-    for pattern, formatter in DIET_PATTERNS:
-        m = re.search(pattern, t) or re.search(pattern, _sin_tildes(t))
-        if m:
-            restrictions.append(formatter(m))
-    result['dietary_restrictions'] = ', '.join(restrictions) if restrictions else None
+    result['dietary_restrictions'] = parse_restricciones(text, pax=result.get('pax'))
 
     return result
 
@@ -1002,17 +1198,8 @@ def parse_set_restrictions(text: str):
     m = re.search(r'restricciones?\s*(?:son|ahora\s+son|quedan|:)\s*:?\s*(.+)', text, re.IGNORECASE)
     if not m:
         return None
-    val = m.group(1)
-    found = []
-    for pattern, formatter in DIET_PATTERNS:
-        mm = re.search(pattern, _sin_tildes(val.lower()))
-        if mm:
-            found.append(formatter(mm))
-    if found:
-        return ', '.join(found)
-    # texto libre: cortar donde empieza la referencia a la salida
-    val = re.split(r'\s+(?:en|para|del|de\s+la|al)\s+(?:el|la)?\s*(?:kayak|trek|tronador|salida|reserva|valle|\d)', val, flags=re.I)[0]
-    return val.strip(' .') or None
+    # Se lee la lista entera: lo que no reconoce queda escrito tal cual
+    return parse_restricciones(text)
 
 
 def _valor_final(text: str):
@@ -1225,14 +1412,10 @@ def parse_update(text: str) -> dict | None:
         # Formato libre: "agrega X como restriccion"
         freeform_m = re.search(r'agrega[r]?\s+(.+?)\s+como\s+restricci[oó]n', text, re.IGNORECASE)
         if freeform_m:
-            result['new_value'] = freeform_m.group(1).strip().title()
+            result['new_value'] = (parse_restricciones('restricciones: ' + freeform_m.group(1))
+                                   or freeform_m.group(1).strip())
         else:
-            restrictions = []
-            for pattern, formatter in DIET_PATTERNS:
-                m = re.search(pattern, t) or re.search(pattern, _sin_tildes(t))
-                if m:
-                    restrictions.append(formatter(m))
-            result['new_value'] = ', '.join(restrictions) if restrictions else None
+            result['new_value'] = parse_restricciones(text)
 
     return result
 

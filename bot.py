@@ -256,6 +256,11 @@ async def handle_update_request(update: Update, upd: dict):
     identifier  = upd.get('identifier')
     id_type     = upd.get('identifier_type')
     new_value   = upd.get('new_value')
+    if action in ('set_restrictions', 'update_restrictions') and new_value != 'Ninguna' \
+            and update.message and update.message.text:
+        ayuda = await _con_ayuda_en_restricciones(update.message.text, {})
+        if ayuda.get('_restricciones_ia'):
+            new_value = ayuda['dietary_restrictions']
 
     # Buscar excursiones
     logger.info(f"[UPDATE] action={action} date={target_date} identifier={identifier} id_type={id_type}")
@@ -859,6 +864,24 @@ def _resumen_borrador(parsed: dict) -> str:
     return resumen
 
 
+async def _con_ayuda_en_restricciones(text: str, parsed: dict) -> dict:
+    """
+    Si las reglas no reconocieron alguna restricción del mensaje, le pide a la IA
+    que la ordene (si está la API key). Si no, deja lo que leyeron las reglas.
+    """
+    if not ai_parser.available():
+        return parsed
+    _, dudosas = msg_parser.parse_restricciones_detalle(text, parsed.get('pax'))
+    if not dudosas:
+        return parsed
+    valor, uso_ia = await asyncio.get_event_loop().run_in_executor(
+        None, lambda: ai_parser.ayudar_restricciones(text, parsed.get('pax')))
+    if uso_ia:
+        db.incr_counter('ia')
+        return {**parsed, 'dietary_restrictions': valor, '_restricciones_ia': True}
+    return parsed
+
+
 async def _handle_create(update: Update, key, parsed: dict):
     """Muestra el borrador: pide lo que falta o pide confirmación."""
     if parsed.get('activity') and not parsed.get('site'):
@@ -1329,6 +1352,13 @@ async def handle_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     if pending:
         clean = {k: v for k, v in pending.items() if k != '_complete'}
         merged = msg_parser.merge_followup(text, clean)
+        if merged and merged.get('dietary_restrictions') != clean.get('dietary_restrictions'):
+            nuevas = await _con_ayuda_en_restricciones(text, {'pax': merged.get('pax')})
+            if nuevas.get('_restricciones_ia'):
+                merged['dietary_restrictions'] = (
+                    nuevas['dietary_restrictions'] if re.search(r'restricci|dietas?', t)
+                    else msg_parser.combinar_restricciones(clean.get('dietary_restrictions'),
+                                                           nuevas['dietary_restrictions'], sumar=False))
         if not merged and not clean.get('guide') and len(text.split()) <= 3:
             filled = _fill_known_guide(clean, text)
             merged = filled if filled is not clean else None
@@ -1391,6 +1421,8 @@ async def handle_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     # 7. Pedido de planilla nueva ──────────────────────────────────────────────
     if msg_parser.mentions_activity(text):
         parsed = _fill_known_guide(msg_parser.parse_message(text), text)
+        parsed = await _con_ayuda_en_restricciones(text, parsed)
+        parsed.pop('_restricciones_ia', None)
         if not msg_parser.format_missing(parsed):
             db.incr_counter('reglas')
             await _handle_create(update, key, parsed)   # siempre pide confirmación

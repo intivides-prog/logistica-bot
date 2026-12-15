@@ -983,7 +983,9 @@ async def _espejar_backroads(s: dict) -> str:
     res = await asyncio.get_event_loop().run_in_executor(
         None, lambda: sheets_service.backroads_a_despachos(s))
     fila = None
-    if res.get('ok'):
+    if res.get('omitida'):
+        lineas.append("📄 Sin servicio, pax ni personal: no lo pasé a DESPACHOS")
+    elif res.get('ok'):
         fila = res['fila']
         lineas.append(f"📄 {'Actualizado' if res.get('actualizada') else 'Agregado'} "
                       f"en DESPACHOS, fila {fila}" +
@@ -1084,7 +1086,8 @@ async def cmd_sincronizarbackroads(update: Update, ctx: ContextTypes.DEFAULT_TYP
         try:
             await _espejar_backroads(s)
             hechos.append(f"{s['fecha'].strftime('%d/%m')} · {s['grupo']} · "
-                          f"{s['actividad'] or 'sin actividad'}")
+                          f"{s['actividad'] or 'sin actividad'} · "
+                          f"{sheets_service.backroads_despacho_texto(s)}")
         except Exception as e:
             logger.error(f"[Backroads] No pude espejar {s}: {e}")
             fallados.append(f"{s['fecha'].strftime('%d/%m')} · {s['actividad']}")
@@ -1094,6 +1097,12 @@ async def cmd_sincronizarbackroads(update: Update, ctx: ContextTypes.DEFAULT_TYP
         texto += f"\n_...y {len(hechos) - 40} más._"
     if fallados:
         texto += "\n\n⚠️ No pude con:\n• " + '\n• '.join(fallados)
+    sueltas = await asyncio.get_event_loop().run_in_executor(
+        None, sheets_service.backroads_sueltas)
+    if sueltas:
+        texto += ("\n\n📅 Sin fecha en la planilla de Backroads, no los pasé:\n• "
+                  + '\n• '.join(f"fila {f['nro']} · {f['grupo']} · "
+                                 f"{f['actividad'] or f['servicio']}" for f in sueltas))
     await update.message.reply_text(texto, parse_mode='Markdown')
 
 

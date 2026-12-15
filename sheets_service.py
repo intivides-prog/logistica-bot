@@ -135,6 +135,12 @@ def _primera_hoja(service, planilla_id):
 
 # ── Armar la fila a partir de una salida ──────────────────────────────────────
 
+def _observaciones(exc: dict) -> str:
+    """Columna OBSERVACIONES de DESPACHOS: CANCELADO y lo que se anotó (p. ej. '2 menores')."""
+    return ' · '.join(x for x in ('CANCELADO' if exc.get('cancelled') else '',
+                                  exc.get('observaciones') or '') if x)
+
+
 def armar_fila(exc: dict) -> list:
     """Pasa una salida del bot a las nueve columnas de la planilla."""
     import generator
@@ -153,7 +159,7 @@ def armar_fila(exc: dict) -> list:
             generator.detalle_sin_planilla(actividad),
             (exc.get('guide') or '').upper(),
             (exc.get('driver') or '').upper(),
-            'CANCELADO' if exc.get('cancelled') else '',
+            _observaciones(exc),
         ]
 
     personal = exc.get('personal')
@@ -171,9 +177,7 @@ def armar_fila(exc: dict) -> list:
     if extras:
         detalles += ' + ' + ' + '.join(generator.EXTRAS_LABEL[e] for e in extras)
 
-    observaciones = ''
-    if exc.get('cancelled'):
-        observaciones = 'CANCELADO'
+    observaciones = _observaciones(exc)
 
     return [
         exc.get('hora_entrega') or '',
@@ -403,6 +407,32 @@ def agregar_nota(fecha, texto: str, pax=None, guide=None, hora_entrega=None) -> 
         '',                                  # Hotel
         str(texto).strip(),                  # Actividad
         '',                                  # Detalles
+        (guide or '').upper(),
+        '',                                  # Transporte
+        '',                                  # Observaciones
+    ])
+
+
+def bl_personal_actividad(nombre: str = None) -> str:
+    """Lo que se lee en la columna Actividad: el nombre que pusieron o 'BOX LUNCH PERSONAL'."""
+    return (nombre or 'Box lunch personal').strip().upper()
+
+
+def agregar_bl_personal(fecha, cantidad, nombre: str = None, guide=None,
+                        hora_entrega=None) -> dict:
+    """
+    Un despacho de box lunch solo para el personal, sin salida detrás:
+    Cantidad "3 perso" y Detalles "3 BL perso", como el personal de las salidas.
+    Se borra igual que una nota, por el texto de la columna Actividad.
+    """
+    cant = str(cantidad or '').strip()
+    return escribir_en_dia(fecha, [
+        hora_entrega or '',
+        '',                                  # Cliente
+        f"{cant} perso" if cant else '',
+        '',                                  # Hotel
+        bl_personal_actividad(nombre),       # Actividad
+        f"{cant} BL perso" if cant else 'BL perso',
         (guide or '').upper(),
         '',                                  # Transporte
         '',                                  # Observaciones

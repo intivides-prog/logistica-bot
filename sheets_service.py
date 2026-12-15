@@ -135,6 +135,12 @@ def _primera_hoja(service, planilla_id):
 
 # ── Armar la fila a partir de una salida ──────────────────────────────────────
 
+def _observaciones(exc: dict) -> str:
+    """Columna OBSERVACIONES de DESPACHOS: CANCELADO y lo que se anotó (p. ej. '2 menores')."""
+    return ' · '.join(x for x in ('CANCELADO' if exc.get('cancelled') else '',
+                                  exc.get('observaciones') or '') if x)
+
+
 def armar_fila(exc: dict) -> list:
     """Pasa una salida del bot a las nueve columnas de la planilla."""
     import generator
@@ -153,7 +159,7 @@ def armar_fila(exc: dict) -> list:
             generator.detalle_sin_planilla(actividad),
             (exc.get('guide') or '').upper(),
             (exc.get('driver') or '').upper(),
-            'CANCELADO' if exc.get('cancelled') else '',
+            _observaciones(exc),
         ]
 
     personal = exc.get('personal')
@@ -171,9 +177,7 @@ def armar_fila(exc: dict) -> list:
     if extras:
         detalles += ' + ' + ' + '.join(generator.EXTRAS_LABEL[e] for e in extras)
 
-    observaciones = ''
-    if exc.get('cancelled'):
-        observaciones = 'CANCELADO'
+    observaciones = _observaciones(exc)
 
     return [
         exc.get('hora_entrega') or '',

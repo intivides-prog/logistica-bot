@@ -858,6 +858,8 @@ def _resumen_borrador(parsed: dict) -> str:
         resumen += f"\n• Entrega del despacho: {parsed['hora_entrega']}"
     if parsed.get('dietary_restrictions'):
         resumen += f"\n• Restricciones: {parsed['dietary_restrictions']}"
+    if parsed.get('observaciones'):
+        resumen += f"\n• Observaciones: {parsed['observaciones']}"
     extras = generator.parse_extras(parsed.get('extras'))
     if extras:
         resumen += "\n• Extras: " + ', '.join(generator.EXTRAS_LABEL[e] for e in extras)
@@ -936,6 +938,7 @@ ETIQUETAS = {
     'client': 'Nombre', 'agency': 'Agencia', 'hotel': 'Hotel', 'driver': 'Transporte',
     'guide': 'Guía', 'hora': 'Horario', 'wetsuit': 'Talles', 'pax': 'Pax',
     'personal': 'Personal', 'site': 'Sitio', 'dietary_restrictions': 'Restricciones',
+    'observaciones': 'Observaciones',
 }
 
 

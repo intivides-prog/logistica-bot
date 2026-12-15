@@ -56,6 +56,7 @@ def init_db():
             ('despacho_fila', 'INTEGER'),
             ('ebike', 'INTEGER DEFAULT 0'),
             ('planilla_link', 'TEXT'),
+            ('observaciones', 'TEXT'),
         ]:
             try:
                 conn.execute(f'ALTER TABLE excursions ADD COLUMN {col} {definition}')
@@ -99,8 +100,8 @@ def save_excursion(data: dict) -> int:
             INSERT INTO excursions
                 (date, activity, site, pax, guide, hotel, client,
                  gastronomy_type, dietary_restrictions, hora, planilla_path, calendar_event_id, extras,
-                 agency, driver, wetsuit, personal, hora_entrega, ebike, planilla_link)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                 agency, driver, wetsuit, personal, hora_entrega, ebike, planilla_link, observaciones)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         ''', (
             data.get('date').isoformat() if data.get('date') else None,
             data.get('activity'),
@@ -119,6 +120,7 @@ def save_excursion(data: dict) -> int:
             data.get('hora_entrega'),
             1 if data.get('ebike') else 0,
             data.get('planilla_link'),
+            data.get('observaciones'),
         ))
         return cur.lastrowid
 
@@ -159,7 +161,7 @@ def find_excursions(target_date: date, identifier: str = None, identifier_type: 
 def update_excursion(exc_id: int, field: str, value) -> bool:
     """Actualiza un campo de una excursión. Devuelve True si actualizó."""
     allowed = {'hora', 'guide', 'date', 'dietary_restrictions', 'pax', 'site', 'hotel', 'client', 'extras',
-               'agency', 'driver', 'wetsuit', 'personal', 'hora_entrega', 'planilla_link'}
+               'agency', 'driver', 'wetsuit', 'personal', 'hora_entrega', 'planilla_link', 'observaciones'}
     if field not in allowed:
         return False
     val = value.isoformat() if hasattr(value, 'isoformat') else value

@@ -320,6 +320,7 @@ def descripcion_salida(params: dict) -> str:
         f"Chofer: {params.get('driver') or 'sin cargar'}",
         f"Comida: {comida}",
         f"Restricciones: {restricciones}" if restricciones else '',
+        f"Observaciones: {params.get('observaciones')}" if params.get('observaciones') else '',
         f"Hotel: {params.get('hotel')}" if params.get('hotel') else '',
         f"Talles: {params.get('wetsuit')}" if params.get('wetsuit') else '',
         f"\nPlanilla: {params.get('planilla_link')}" if params.get('planilla_link') else '',

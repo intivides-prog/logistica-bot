@@ -281,6 +281,9 @@ def ayudar_restricciones(text: str, pax: int | None = None) -> tuple:
                     'Del mensaje, sacá SOLO las restricciones alimentarias de los pasajeros, '
                     'con cuántas personas tiene cada una. No inventes: si algo no es una '
                     'restricción alimentaria, dejalo afuera. No repitas un mismo tipo: sumá. '
+                    'No pierdas nada: si una restricción no tiene nombre conocido, escribila tal '
+                    'cual la puso el mensaje, y conservá las aclaraciones entre paréntesis '
+                    '(ej: "embarazada (sin fiambres crudos)"). '
                     f'Las reglas leyeron: {reglas or "nada"}. No entendieron: {", ".join(dudosas)}.'),
             tools=[_TOOL_RESTRICCIONES],
             tool_choice={'type': 'tool', 'name': 'registrar_restricciones'},
@@ -351,6 +354,7 @@ def interpret(text: str, upcoming: list | None = None, pending: dict | None = No
         reglas, dudosas = rules_parser.parse_restricciones_detalle(text, data.get('pax'))
         if reglas and not dudosas:
             data['dietary_restrictions'] = reglas   # mismo formato que el resto del bot
+        data['observaciones'] = rules_parser.detect_menores(text)   # menores: aparte de los pax
         return {'intent': 'create', 'data': data}
 
     if intent == 'query':

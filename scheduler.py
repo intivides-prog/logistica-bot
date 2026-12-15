@@ -32,7 +32,7 @@ def _restricciones_cortas(diet: str) -> str:
         return ''
     partes = []
     for p in str(diet).split(','):
-        p = re.sub(r'\s*\([^)]*\)', '', p).strip()        # saca las aclaraciones entre paréntesis
+        p = re.sub(r'\s*\(sin tacc\)', '', p, flags=re.I).strip()   # "celíaco/a (sin TACC)" → "celíaco/a"; otras aclaraciones quedan
         p = re.sub(r'^(\d+)\s*x\s*', r'\1 ', p)            # "2x vegetariano" → "2 vegetariano"
         p = re.sub(r'/[ao]s?\b', '', p)                     # "celíaco/a" → "celíaco"
         p = p.strip(' .')

@@ -344,7 +344,7 @@ DIET_KEYWORDS = (
 
 _NUM_R = r'(\d{1,2}|un[ao]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez)'
 _QUIENES = (r'(?:\s*x)?(?:\s+(?:pax|personas?|pasajer[oa]s?|chicos?|ni[nñ]os?|'
-            r'adultos?|de\s+ell[oa]s|son|es|people|guests?))?\s*')
+            r'adultos?|de\s+ell[oa]s|son|es|people|guests?)\b)?\s*')
 _DESPUES = r'\s*(?::|=|x|\(|-)\s*(\d{1,2})\b\)?'
 
 # (etiqueta, patrón). El orden importa: lo más específico primero.
@@ -358,6 +358,7 @@ RESTRICCIONES = [
     ('sin lactosa',          r'sin\s+lactosa|intolerantes?\s+a\s+la\s+lactosa|intolerancia\s+a\s+la\s+lactosa|'
                              r'lactose[\s-]*free|dairy[\s-]*free|sin\s+lacteos|no\s+(?:come|comen|toma|toman)\s+lacteos'),
     ('diabético/a',          r'diabetic[oa]s?|diabetics?|sin\s+azucar'),
+    ('embarazada',           r'embarazadas?|pregnant'),
     ('kosher',               r'kosher'),
     ('halal',                r'halal'),
 ]
@@ -373,10 +374,17 @@ _ALERGIA = [
     r'(.+?)\s+allerg(?:y|ies|ic)\b',
     r'allergic\s+to\s+(.+)',
 ]
+# Palabras de comida o salud: un ítem con número que las tenga y no se reconozca
+# ("1 dieta keto", "1 low fodmap") se guarda tal cual aunque no diga "Restricciones:"
+_PISTA_COMIDA = (r'\b(?:dieta\w*|keto|paleo|fodmap|ayun\w*|com[ea]n?|comer|toma\w*|alcohol|carnes?|cerdo|'
+                 r'pollo|pescados?|huevos?|lact\w*|leche|queso|gluten|harinas?|azucar|sal|picante|ajo|'
+                 r'cebollas?|frutas?|verduras?|mariscos?|soja|nueces|mani|sesamo|crud[oa]s?|organic\w*|'
+                 r'aliment\w*|menu|vianda|medic\w*)\b')
 # Lo que no come: "sin cebolla", "no come cerdo"
 _NO_COME = r'(?:sin|no\s+(?:come|comen|puede\s+comer|pueden\s+comer|eats?)|no)\s+(.+)'
 # Lo que no es restricción aunque aparezca en el mismo ítem
-_RUIDO = r'\b(?:pax|guia|hotel|chofer|conductor|agencia|nombre|reserva|kayak|trekking|salida|hs)\b'
+_RUIDO = (r'\b(?:pax|guia|hotel|chofer|conductor|agencia|nombre|reserva|kayak|trekking|salida|hs|'
+          r'traslados?|transfer|equipos?|traje|neoprene|bicis?|personal|perso|menores?|chicos?|ninos?)\b')
 # Dónde arranca la lista de restricciones escrita a mano
 _ROTULO = r'\b(?:restricci\w*|dietas?|diet(?:ary)?|men[uú]s?\s+especial\w*)\s*(?:alimentari\w*\s*)?(?:son|ahora\s+son|quedan|=|:|-)?\s*:?\s*'
 # Dónde termina: otro dato de la salida
@@ -460,36 +468,59 @@ def parse_restricciones_detalle(text: str, pax: int | None = None) -> tuple:
 
     def leer(item: str, es_libre: bool, previa: str | None):
         """Lee un ítem. Devuelve la etiqueta de alergia si la hubo (para 'a nueces y maní')."""
-        hallado = False
+        hallado = None
         # Dietas conocidas: puede haber más de una en el ítem ("celíaco vegetariano")
         for etiqueta, termino in RESTRICCIONES:
             while (m := re.search(rf'\b(?:{termino})\b', item)):
                 n, hasta = _cuanto(item, m, pax)
                 sumar(etiqueta, n)
                 item = item[:m.start()] + ' ' * (hasta - m.start()) + item[hasta:]
-                hallado = True
+                hallado = (etiqueta, n)
         n, cuerpo = _sin_cantidad(item.strip())
         cuerpo = re.sub(r'\s*§\s*', ' ', cuerpo).strip()
         if not cuerpo:
+            return None
+        if hallado:
+            # Lo que acompaña a la dieta no se pierde: "embarazada (sin fiambres crudos)",
+            # "vegetariano estricto, no come huevo" → "vegetariano/a (estricto, no come huevo)"
+            resto_item = re.sub(r'[()]', ' ', cuerpo)
+            resto_item = re.sub(r'\s+', ' ', resto_item).strip(' ,.-:')
+            vale = (len(re.sub(r'[^a-z]', '', resto_item)) >= 3
+                    and not re.fullmatch(r'(?:tod[oa]s|all|son|es|de\s+ell[oa]s|pax|personas?)', resto_item)
+                    and not re.search(_RUIDO, resto_item)
+                    and (es_libre or re.search(_PISTA_COMIDA, resto_item)))
+            if vale:
+                etiqueta, cant = hallado
+                cuentas[etiqueta] -= cant
+                nueva = f"{etiqueta} ({resto_item})" if '(' not in etiqueta else f"{etiqueta[:-1]}, {resto_item})"
+                sumar(nueva, cant)
+                if cuentas[etiqueta] <= 0:
+                    del cuentas[etiqueta]
+                    orden.remove(etiqueta)
+                if not es_libre:
+                    dudosas.append(resto_item)      # la IA puede ordenarlo mejor
             return None
         for pat in _ALERGIA:
             m = re.search(pat, cuerpo)
             if m:
                 comida = _ALIMENTO_EN.get(m.group(1).strip(), m.group(1).strip())
                 if comida and not re.search(_RUIDO, comida) and len(comida.split()) <= 4:
-                    sumar(f"alergia a {comida}", n)
+                    tipo = 'intolerancia' if re.match(r'intoleran', cuerpo) else 'alergia'
+                    sumar(f"{tipo} a {comida}", n)
                     return 'alergia'
+        con_numero = bool(re.match(rf'\s*{_NUM_R}\b', item))
         m = re.fullmatch(_NO_COME, cuerpo)
         if m and not re.search(_RUIDO, m.group(1)) and len(m.group(1).split()) <= 4 \
-                and (es_libre or re.match(r'no\s+(?:come|comen|puede|pueden|eats?)\b', cuerpo)):
+                and (es_libre or re.match(r'no\s+(?:come|comen|puede|pueden|eats?)\b', cuerpo)
+                     or (con_numero and cuerpo.startswith('sin '))):      # "1 sin sal"
             sumar(f"sin {_ALIMENTO_EN.get(m.group(1), m.group(1))}", n)
             return None
-        con_numero = bool(re.match(rf'\s*{_NUM_R}\b', item))
         if previa == 'alergia' and not con_numero and len(cuerpo.split()) <= 3 \
                 and not re.search(_RUIDO, cuerpo):
             sumar(f"alergia a {_ALIMENTO_EN.get(cuerpo, cuerpo)}", n)   # "alergia a nueces y maní"
             return 'alergia'
-        if es_libre and not hallado and not re.search(_RUIDO, cuerpo):
+        sospechosa = con_numero and re.search(_PISTA_COMIDA, cuerpo) and len(cuerpo.split()) <= 6
+        if (es_libre or sospechosa) and not hallado and not re.search(_RUIDO, cuerpo):
             sumar(cuerpo, n)              # no lo conozco: queda escrito tal cual
             dudosas.append(cuerpo)
         return None
@@ -628,7 +659,7 @@ def detect_pax(text: str):
                 r'\b(\d+)\s*x\b',
                 r'\bson\s+(\d+)\b(?!\s*(?:x\s*)?(?:veg|celi|pesc|pesca|diab|alerg|intoler|sin\s|kosher|halal|menor|nin|chic|perso|bl\b|box))',
                 r'\bgrupo\s+de\s+(\d+)\b',
-                r'\b(?:para|de)\s+(\d+)(?!\s*[/:hd-])\b'):
+                r'\b(?:para|de)\s+(\d+)(?!\s*[/:hd-])\b(?!\s*(?:hs?\s*)?(?:a|al|hasta|y)\s+\d)'):
         m = re.search(pat, t)
         if m:
             return int(m.group(1))
@@ -636,6 +667,18 @@ def detect_pax(text: str):
     if m:
         return int(NUM_WORDS[m.group(1)])
     return None
+
+
+def detect_menores(text: str):
+    """'2 menores', 'dos niños', 'menores: 2' → '2 menores' (va a observaciones, no a pax)."""
+    t = _sin_tildes(text).lower()
+    m = (re.search(r'\b(\d{1,2}|un[ao]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez)\s+'
+                   r'(?:de\s+ell[oa]s\s+)?(?:son\s+)?(?:menor(?:es)?|ni[nñ][oa]s?|nen[ea]s?|chic[oa]s?|kids?|children)\b', t)
+         or re.search(r'\b(?:menores|ni[nñ]os|kids|children)\s*[:=x]\s*(\d{1,2})\b', t))
+    if not m:
+        return None
+    n = _a_numero(m.group(1)) or 1
+    return f"{n} menor" if n == 1 else f"{n} menores"
 
 
 def detect_ebike(text: str) -> bool:
@@ -753,6 +796,13 @@ def detect_hora(text: str):
         elif m.group(3).startswith('a') and h == 12:
             h = 0
     else:
+        # "de 9 a 13 hs", "9-13hs", "de las 9 a las 13": vale la de inicio
+        rango = (re.search(r'(?<![/\d-])\b(\d{1,2})(?:[:.](\d{2}))?\s*(?:hs?\s*)?(?:a|hasta|-)\s*'
+                           r'\d{1,2}(?:[:.]\d{2})?\s*(?:hs|h|horas)\b', t)
+                 or re.search(r'\bde\s+las\s+(\d{1,2})(?:[:.](\d{2}))?\s*(?:hs?\s*)?(?:a|hasta|-)\s*las\s+\d', t))
+        if rango:
+            h, mins = int(rango.group(1)), rango.group(2) or '00'
+    if h is None:
         m = (re.search(r'\b(\d{1,2})[:.](\d{2})\s*(?:hs?|horas)?\b', t)
              or re.search(r'\b(\d{1,2})\s*(?:hs|h|horas)\b', t)
              or re.search(r'\ba\s+las\s+(\d{1,2})\b', t)
@@ -920,7 +970,7 @@ def detect_wetsuit(text: str):
 
 
 CAMPOS_SUELTOS = ('client', 'agency', 'hotel', 'driver', 'guide', 'hora', 'hora_entrega',
-                  'wetsuit', 'personal', 'dietary_restrictions')
+                  'wetsuit', 'personal', 'dietary_restrictions', 'observaciones')
 
 
 # ── Notas sueltas al Calendar y/o a DESPACHOS ─────────────────────────────────
@@ -1056,7 +1106,7 @@ def merge_followup(text: str, pending: dict) -> dict | None:
     merged = dict(pending)
     changed = False
     for field in ('activity', 'site', 'pax', 'date', 'guide', 'client', 'hora', 'hotel',
-                  'agency', 'driver', 'wetsuit', 'personal', 'hora_entrega', 'ebike'):
+                  'agency', 'driver', 'wetsuit', 'personal', 'hora_entrega', 'ebike', 'observaciones'):
         if new.get(field) and new[field] != pending.get(field):
             merged[field] = new[field]; changed = True
     if new.get('activity'):
@@ -1149,6 +1199,9 @@ def parse_message(text: str) -> dict:
 
     # ── Restricciones alimentarias ────────────────────────────────────────────
     result['dietary_restrictions'] = parse_restricciones(text, pax=result.get('pax'))
+
+    # ── Observaciones (por ahora: menores, que no se suman a los pax) ─────────
+    result['observaciones'] = detect_menores(text)
 
     return result
 

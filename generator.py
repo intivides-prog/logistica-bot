@@ -230,6 +230,10 @@ TEMPLATES = {
             ("Radio / Handys",                     "2",         "auto"),
         ],
         'gastronomy': None,   # se genera dinámicamente (almuerzo campestre)
+        # Vajilla, mobiliario y comida van solo con los pax. El personal come box lunch:
+        # 1 chofer siempre y 1 guía hasta 4 pax, 2 guías desde 5. Si el mensaje dice
+        # "+ N perso", manda ese número.
+        'personal_row': ("Personal box lunch", f"=IF({PAX}<=4,2,3)", "input"),
         'gastronomy_type': 'AC',
     },
 
@@ -278,13 +282,14 @@ TEMPLATES = {
     'FD MTB': {
         'gastronomy_title': 'GASTRONOMIA — Box Lunch',
         'equipment': [
+            ("Bicis",           f"={PAX}", "auto"),   # 1 por pax; con e-bikes, ver generate()
             ("Guantes",         f"={PAX}", "auto"),
             ("Ponchos lluvia",  f"={PAX}", "auto"),
             ("Radios",          "2",       "auto"),
         ],
         'gastronomy': [
             ("BLT",             f"={PAX}", "auto"),
-            ("Personal (guia + conductor — ajustar si hay backup)", "2", "input"),
+            ("Personal box lunch", f"=IF({PAX}>=7,3,2)", "input"),   # 1 chofer + 1 guía, 2 guías desde 7 pax
             ("Aguas 600ml",     f"={PAX}", "auto"),
             ("Agua 1.5L",       AGUA_15,   "auto"),
         ],
@@ -318,7 +323,7 @@ TEMPLATES = {
         ],
         'gastronomy': [
             ("BLT",                 f"={PAX}", "auto"),
-            ("Box lunch personal",  "2",       "input"),
+            ("Personal box lunch",  "2",       "input"),
             ("Aguas 600ml",         f"={PAX}", "auto"),
             ("Agua 1.5L",           AGUA_15,   "auto"),
         ],
@@ -341,7 +346,7 @@ TEMPLATES = {
         ],
         'gastronomy': [
             ("BLgourmet",  f"={PAX}", "auto"),
-            ("Personal (guía + conductor)", "2", "input"),
+            ("Personal box lunch", "2", "input"),
             ("Cerveza",    CERVEZA, "auto"),
             ("Agua",       f"={PAX}",   "auto"),
             ("Agua 1.5L",  "/",         "auto"),
@@ -360,7 +365,7 @@ TEMPLATES = {
         ],
         'gastronomy': [
             ("BLgourmet",  f"={PAX}", "auto"),
-            ("Personal (guia + conductor — ajustar si hay backup)", "2", "input"),
+            ("Personal box lunch", "2", "input"),
         ],
         'gastronomy_type': 'BL',
     },
@@ -374,7 +379,7 @@ TEMPLATES = {
         ],
         'gastronomy': [
             ("BLT",               f"={PAX}", "auto"),
-            ("Personal (guia + conductor — ajustar si hay backup)", "2", "input"),
+            ("Personal box lunch", "2", "input"),
             ("Aguas 600ml",       f"={PAX}", "auto"),
             ("Agua 1.5L",         AGUA_15,   "auto"),
         ],
@@ -427,7 +432,7 @@ TEMPLATES = {
             ("Colita de cuadril",               f"=CEILING({PAX}/2,1)",  "auto"),
             ("Chori de cerdo",                  f"={PAX}",                "auto"),
             ("Morcilla",                        f"={PAX}",                "auto"),
-            ("Cerdo",                           f"=CEILING({PAX}/2,1)",  "auto"),
+            ("Cerdo",                           f"=MAX(2,CEILING({PAX}/2,1))", "auto"),  # 1 cada 2 pax, mínimo 2
             ("Pan",                             "1 kg",                   "input"),
             ("Ensaladas",                       "varias",                 "input"),
             ("Verduras para parrilla",          "varias",                 "input"),
@@ -437,6 +442,8 @@ TEMPLATES = {
             ("Café",                            "1",                      "auto"),
             ("Carbón",                          "1",                      "auto"),
             ("Leña",                            "1",                      "auto"),
+            # El asado es solo para los pax; guía y chofer comen box lunch
+            ("Personal box lunch", "2",                   "input"),
         ],
         'gastronomy_type': 'asado',
     },
@@ -739,6 +746,10 @@ def generate(params: dict, output_dir: str = ".") -> str:
     usados = False
     for lbl, val, mode in equip:
         display = OPT if mode == "optional" else val
+        # MTB: 1 bici por pax. Si la salida es con e-bikes, van e-bikes: 1 por pax
+        # y 1 por guía, con 1 guía hasta 6 pax y 2 guías desde 7.
+        if lbl == "Bicis" and params.get('ebike'):
+            lbl, display = "E-bikes", f"={PAX}+IF({PAX}>=7,2,1)"
         # Si ya hay una fila de botitas, los talles van ahí en vez de repetirse abajo
         if talles and not usados and re.search(r'botita.*talle', _sin_acentos(lbl)):
             display, mode, usados = talles, "input", True
@@ -761,6 +772,10 @@ def generate(params: dict, output_dir: str = ".") -> str:
         mesa2_row = row + 1
         rows_data = _get_almuerzo_campestre_rows(mesa4_row, mesa2_row, barco=tmpl.get('barco', False))
         for lbl, val, mode in rows_data:
+            _it(ws, row, lbl, _personal_val(lbl, val, params), mode=mode)
+            row += 1
+        if tmpl.get('personal_row'):
+            lbl, val, mode = tmpl['personal_row']
             _it(ws, row, lbl, _personal_val(lbl, val, params), mode=mode)
             row += 1
     else:

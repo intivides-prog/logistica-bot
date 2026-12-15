@@ -75,13 +75,31 @@ def _evento_de_entrega(params: dict, dia: date) -> dict:
         f"Agencia: {params.get('agency')}" if params.get('agency') else '',
         f"Hotel: {params.get('hotel')}" if params.get('hotel') else '',
     ]
+    titulo = f"{actividad} x{pax}" if pax else actividad
+    grupo = (params.get('client') or params.get('agency') or '').strip()
     return {
-        'summary': f"{actividad} x{pax}" if pax else actividad,
+        'summary': f"{grupo} · {titulo}" if grupo else titulo,
         'description': '\n'.join(p for p in partes if p),
         'start': {'date': dia.isoformat()},
         'end':   {'date': (dia + _td(days=1)).isoformat()},
         'colorId': '5',   # amarillo: se distingue de las salidas
     }
+
+
+def _backroads_actividad(actividad: str) -> str:
+    """'Pampa Linda' → 'TREKKING PAMPA LINDA' si el bot ya sabe el tipo; si no, en mayúsculas."""
+    import sheets_service
+    nombrar = getattr(sheets_service, 'backroads_actividad_despachos', None)
+    if nombrar:
+        return nombrar(actividad)
+    return (actividad or '').strip().upper()
+
+
+def _backroads_link() -> str:
+    """El link a la planilla de Backroads, de donde sale el servicio."""
+    import sheets_service
+    planilla_id = sheets_service._id_backroads()
+    return f"https://docs.google.com/spreadsheets/d/{planilla_id}/edit" if planilla_id else ''
 
 
 def _evento_backroads(s: dict) -> dict:
@@ -91,18 +109,30 @@ def _evento_backroads(s: dict) -> dict:
     dia = s['fecha']
     pax = str(s.get('pax') or '').strip()
     personal = str(s.get('personal') or '').strip()
-    titulo = ' · '.join(p for p in (f"Backroads {s.get('grupo') or ''}".strip(),
-                                    s.get('actividad') or '') if p)
+    grupo = f"Backroads {s.get('grupo') or ''}".strip()
+    actividad = _backroads_actividad(s.get('actividad'))
+    titulo = ' · '.join(p for p in (grupo, actividad) if p)
     if pax:
         titulo += f" x{pax}"
     detalle = sheets_service.backroads_detalle_texto(s)
     rotulo = ('Opciones' if sheets_service.backroads_acepta(s.get('servicio')) == 'opciones'
               else 'Restricciones')
+    if pax and personal:
+        gente = f"Pax: {pax} + {personal} personal"
+    elif pax:
+        gente = f"Pax: {pax}"
+    elif personal:
+        gente = f"Pax: sin cargar · Personal: {personal}"
+    else:
+        gente = "Pax: sin cargar"
+    link = _backroads_link()
     partes = [
-        f"Servicio: {s.get('servicio')}" if s.get('servicio') else '',
-        f"Pasajeros: {pax}" if pax else 'Pasajeros: sin cargar',
-        f"Personal: {personal}" if personal else '',
+        f"Grupo: {grupo}",
+        f"Actividad: {actividad}" if actividad else '',
+        gente,
+        f"Comida: {s.get('servicio')}" if s.get('servicio') else '',
         f"{rotulo}: {detalle}" if detalle else '',
+        f"\nPlanilla de Backroads: {link}" if link else '',
     ]
     return {
         'summary': titulo,
@@ -162,6 +192,47 @@ def add_nota(dia: date, texto: str, pax=None, guide=None) -> tuple:
         return None, None
 
 
+def add_bl_personal(dia: date, cantidad, nombre: str = None, guide=None,
+                    hora_entrega=None) -> tuple:
+    """
+    Un despacho de box lunch solo para el personal. Con hora de entrega va a esa
+    hora; sin hora, de día entero. Devuelve (id del evento, link) o (None, None).
+    """
+    if not os.environ.get('GOOGLE_CREDENTIALS_JSON') or not isinstance(dia, date):
+        return None, None
+    from datetime import timedelta as _td
+    cant = f"{cantidad} " if cantidad else ''
+    titulo = f"{cant}BL personal"
+    if nombre:
+        titulo = f"{nombre} · {titulo}"
+    partes = [
+        f"Comida: {cant}box lunch de personal" if cant else "Comida: box lunch de personal (cantidad sin cargar)",
+        f"Entrega: {hora_entrega}" if hora_entrega else 'Entrega: sin hora',
+        f"Guía: {guide}" if guide else '',
+        "Sin planilla: es solo el despacho.",
+    ]
+    event = {
+        'summary': titulo,
+        'description': '\n'.join(p for p in partes if p),
+        'colorId': '5',   # amarillo: algo que se entrega, como los Discover
+    }
+    if hora_entrega:
+        inicio = _hora_inicio({'hora': hora_entrega}, dia)
+        event['start'] = {'dateTime': inicio.isoformat(), 'timeZone': 'America/Argentina/Buenos_Aires'}
+        event['end'] = {'dateTime': (inicio + _td(hours=1)).isoformat(),
+                        'timeZone': 'America/Argentina/Buenos_Aires'}
+    else:
+        event['start'] = {'date': dia.isoformat()}
+        event['end'] = {'date': (dia + _td(days=1)).isoformat()}
+    try:
+        service = _get_service()
+        result = service.events().insert(calendarId=CALENDAR_ID, body=event).execute()
+        return result.get('id'), result.get('htmlLink')
+    except Exception as e:
+        print(f"[Calendar] Error con el box lunch de personal: {e}")
+        return None, None
+
+
 def _build_cal_title(activity: str, site: str, pax, gtype: str) -> str:
     """Construye el título compacto para Google Calendar."""
     site_short = SITE_SHORT.get(site, site)
@@ -201,68 +272,103 @@ def test_connection() -> str:
         return f"❌ Error de conexión: {e}"
 
 
-def add_excursion(params: dict) -> str | None:
-    """
-    Agrega la excursión al Google Calendar.
-    Devuelve el link del evento o None si falla.
-    """
-    if not os.environ.get('GOOGLE_CREDENTIALS_JSON'):
-        return None, None   # Calendar no configurado — silencioso
+def _grupo(params: dict) -> str:
+    """Quién es: el nombre de la reserva o, si no hay, la agencia (como en DESPACHOS)."""
+    return (params.get('client') or params.get('agency') or '').strip()
 
-    excursion_date = params.get('date')
-    if not isinstance(excursion_date, date):
-        return None, None
 
-    import generator
-    if generator.sin_planilla(params.get('activity') or ''):
-        try:
-            service = _get_service()
-            result = service.events().insert(
-                calendarId=CALENDAR_ID,
-                body=_evento_de_entrega(params, excursion_date)).execute()
-            return result.get('id'), result.get('htmlLink')
-        except Exception as e:
-            print(f"[Calendar] Error: {e}")
-            return None, None
-
-    activity = params.get('activity', 'Excursión')
-    site     = params.get('site', '')
-    pax      = params.get('pax', '')
-    guide    = params.get('guide', '')
-    hora     = params.get('hora') or '09:00'
-    gtype    = params.get('gastronomy_type', 'AC')
-
-    # Parsear hora
-    hora_clean = hora.replace('hs','').strip()
+def _hora_inicio(params: dict, dia: date) -> datetime:
+    hora_clean = (params.get('hora') or '09:00').replace('hs', '').strip()
     try:
         h, m = hora_clean.split(':') if ':' in hora_clean else (hora_clean, '00')
-        start_dt = datetime(excursion_date.year, excursion_date.month, excursion_date.day,
-                            int(h), int(m))
+        return datetime(dia.year, dia.month, dia.day, int(h), int(m))
     except Exception:
-        start_dt = datetime(excursion_date.year, excursion_date.month, excursion_date.day, 9, 0)
+        return datetime(dia.year, dia.month, dia.day, 9, 0)
 
+
+def descripcion_salida(params: dict) -> str:
+    """
+    Lo que se lee al abrir el evento: grupo, actividad, pax y personal, hora,
+    guía y chofer, comida y restricciones, y el link a la planilla.
+    Lo que todavía no está cargado dice "sin cargar" para que se vea qué falta.
+    """
+    import generator
+    import scheduler
+    actividad = params.get('activity') or ''
+    pax = params.get('pax')
+    personal = params.get('personal')
+    if personal in (None, ''):
+        personal = generator.default_personal(actividad)
+    grupo = _grupo(params)
+    if params.get('client') and params.get('agency'):
+        grupo += f" ({params['agency']})"
+
+    comida = generator.gastro_code(actividad)
+    extras = generator.parse_extras(params.get('extras'))
+    if extras:
+        comida += ' + ' + ' + '.join(generator.EXTRAS_LABEL[e] for e in extras)
+    diet = params.get('dietary_restrictions')
+    restricciones = scheduler._restricciones_cortas(diet) or diet
+
+    sitio = params.get('site') or generator.default_site(actividad) or ''
+    partes = [
+        f"Grupo: {grupo}" if grupo else '',
+        f"Actividad: {generator.despacho_nombre(actividad, sitio)}",
+        f"Pax: {pax} + {personal} personal" if pax else f"Pax: sin cargar · Personal: {personal}",
+        f"Hora: {params.get('hora')}" if params.get('hora') else 'Hora: sin cargar',
+        f"Guía: {params.get('guide') or 'sin cargar'}",
+        f"Chofer: {params.get('driver') or 'sin cargar'}",
+        f"Comida: {comida}",
+        f"Restricciones: {restricciones}" if restricciones else '',
+        f"Hotel: {params.get('hotel')}" if params.get('hotel') else '',
+        f"Talles: {params.get('wetsuit')}" if params.get('wetsuit') else '',
+        f"\nPlanilla: {params.get('planilla_link')}" if params.get('planilla_link') else '',
+    ]
+    return '\n'.join(p for p in partes if p)
+
+
+def _evento_salida(params: dict) -> dict:
+    """El evento de una salida con planilla: con hora, y todo lo que hay que saber."""
+    import generator
+    excursion_date = params['date']
+    if generator.sin_planilla(params.get('activity') or ''):
+        return _evento_de_entrega(params, excursion_date)
+
+    activity = params.get('activity') or 'Excursión'
+    site     = params.get('site') or ''
+    pax      = params.get('pax') or ''
+    gtype    = params.get('gastronomy_type') or 'AC'
+
+    start_dt = _hora_inicio(params, excursion_date)
     end_dt = start_dt + timedelta(hours=8 if gtype == 'AC' else 4)
 
-    diet = params.get('dietary_restrictions')
-    desc_parts = [
-        f"Pax: {pax}",
-        f"Guía: {guide}" if guide else '',
-        f"Sitio: {site}" if site else '',
-        f"Restricciones: {diet}" if diet else '',
-    ]
-    description = '\n'.join(p for p in desc_parts if p)
+    titulo = _build_cal_title(activity, site, pax, gtype)
+    grupo = _grupo(params)
+    if grupo:
+        titulo = f"{grupo} · {titulo}"
 
-    event = {
-        'summary': _build_cal_title(activity, site, pax, gtype),
-        'description': description,
+    return {
+        'summary': titulo,
+        'description': descripcion_salida(params),
         'start': {'dateTime': start_dt.isoformat(), 'timeZone': 'America/Argentina/Buenos_Aires'},
         'end':   {'dateTime': end_dt.isoformat(),   'timeZone': 'America/Argentina/Buenos_Aires'},
         'colorId': '2',   # verde
     }
 
+
+def add_excursion(params: dict) -> tuple:
+    """
+    Agrega la excursión al Google Calendar.
+    Devuelve (id del evento, link) o (None, None) si falla.
+    """
+    if not os.environ.get('GOOGLE_CREDENTIALS_JSON'):
+        return None, None   # Calendar no configurado — silencioso
+    if not isinstance(params.get('date'), date):
+        return None, None
     try:
         service = _get_service()
-        result  = service.events().insert(calendarId=CALENDAR_ID, body=event).execute()
+        result = service.events().insert(calendarId=CALENDAR_ID,
+                                         body=_evento_salida(params)).execute()
         return result.get('id'), result.get('htmlLink')
     except Exception as e:
         print(f"[Calendar] Error: {e}")
@@ -270,68 +376,19 @@ def add_excursion(params: dict) -> str | None:
 
 
 def update_excursion(event_id: str, params: dict) -> bool:
-    """Actualiza un evento existente en Google Calendar."""
+    """Actualiza un evento existente en Google Calendar: título, hora y descripción."""
     if not event_id or not os.environ.get('GOOGLE_CREDENTIALS_JSON'):
         return False
-
-    excursion_date = params.get('date')
-    if not isinstance(excursion_date, date):
+    if not isinstance(params.get('date'), date):
         return False
-
-    import generator
-    if generator.sin_planilla(params.get('activity') or ''):
-        try:
-            service = _get_service()
-            service.events().update(
-                calendarId=CALENDAR_ID, eventId=event_id,
-                body=_evento_de_entrega(params, excursion_date)).execute()
-            return True
-        except Exception as e:
-            print(f"[Calendar] Error al actualizar: {e}")
-            return False
-
-    activity = params.get('activity', 'Excursión')
-    site     = params.get('site', '')
-    pax      = params.get('pax', '')
-    guide    = params.get('guide', '')
-    hora     = params.get('hora') or '09:00'
-    gtype    = params.get('gastronomy_type', 'AC')
-
-    hora_clean = hora.replace('hs', '').strip()
-    try:
-        h, m = hora_clean.split(':') if ':' in hora_clean else (hora_clean, '00')
-        start_dt = datetime(excursion_date.year, excursion_date.month, excursion_date.day,
-                            int(h), int(m))
-    except Exception:
-        start_dt = datetime(excursion_date.year, excursion_date.month, excursion_date.day, 9, 0)
-
-    end_dt = start_dt + timedelta(hours=8 if gtype == 'AC' else 4)
-
-    diet = params.get('dietary_restrictions')
-    desc_parts = [
-        f"Pax: {pax}",
-        f"Guía: {guide}" if guide else '',
-        f"Sitio: {site}" if site else '',
-        f"Restricciones: {diet}" if diet else '',
-    ]
-    description = '\n'.join(p for p in desc_parts if p)
-
-    event = {
-        'summary': _build_cal_title(activity, site, pax, gtype),
-        'description': description,
-        'start': {'dateTime': start_dt.isoformat(), 'timeZone': 'America/Argentina/Buenos_Aires'},
-        'end':   {'dateTime': end_dt.isoformat(),   'timeZone': 'America/Argentina/Buenos_Aires'},
-        'colorId': '2',
-    }
-
     try:
         service = _get_service()
-        service.events().update(calendarId=CALENDAR_ID, eventId=event_id, body=event).execute()
+        service.events().update(calendarId=CALENDAR_ID, eventId=event_id,
+                                body=_evento_salida(params)).execute()
         return True
     except Exception as e:
         print(f"[Calendar] Error al actualizar: {e}")
         return False
-
 
 
 def delete_excursion(event_id: str) -> bool:

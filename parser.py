@@ -783,6 +783,51 @@ def parse_nota(text: str, today: date | None = None) -> dict | None:
     }
 
 
+# Despacho de box lunch solo para el personal: "3 box lunch de personal"
+_BL_PERSONAL = (r'(?:box\s*lunch(?:es)?|\bbl)\s*(?:de\s+|del\s+|para\s+(?:el\s+)?)?perso(?:nal)?\b')
+_BL_PERSONAL_DISPARADOR = rf'\b(?:{NOTA_VERBO}|despach\w*|mand[aá]\w*|mandar)\b'
+_COMILLAS = r'["“”«»]([^"“”«»]{2,60})["“”«»]'
+
+
+def parse_bl_personal(text: str, today: date | None = None) -> dict | None:
+    """
+    Un despacho de box lunch solo para el personal, sin salida ni planilla:
+      "agregá 3 box lunch de personal el 20/12 entrega 7hs"
+      "despacho 2 bl personal mañana a las 8 "Refugio Frey" guía Nico"
+    Va a DESPACHOS y al Calendar, salvo que el mensaje nombre solo uno de los dos.
+    El nombre entre comillas es opcional: si está, es lo que se lee en la fila.
+    Devuelve {'tipo', 'cantidad', 'nombre', 'destino', 'fecha', 'hora_entrega',
+    'guide'} o None si el mensaje no es eso.
+    """
+    t = _sin_tildes(text)
+    m = re.search(rf'(?:\b(\d{{1,2}})\s*)?{_BL_PERSONAL}(?:\s*x?\s*(\d{{1,2}})\b)?', t,
+                  re.IGNORECASE)
+    if not m or not re.search(_BL_PERSONAL_DISPARADOR, t, re.IGNORECASE):
+        return None
+    cantidad = m.group(1) or m.group(2)
+    mq = re.search(_COMILLAS, text)
+    nombre = ' '.join(mq.group(1).split()) if mq else None
+    sin_nombre = re.sub(_COMILLAS, ' ', text)
+
+    # Destino: los dos, salvo que nombre solo uno ("al calendar", "a despachos").
+    # "despacho 2 bl personal" es el pedido, no el destino.
+    cal = re.search(rf'\b(?:{NOTA_CALENDAR})\b', t, re.IGNORECASE)
+    desp = re.search(r'\b(?:a|al|en|para)\s+(?:la\s+)?(?:planilla\s+de\s+)?despachos?\b', t,
+                     re.IGNORECASE)
+    destino = 'calendar' if (cal and not desp) else ('despachos' if (desp and not cal) else 'ambos')
+    sin_cantidad = re.sub(rf'(?:\b\d{{1,2}}\s*)?{_BL_PERSONAL}(?:\s*x?\s*\d{{1,2}}\b)?', ' ',
+                          _sin_tildes(sin_nombre), flags=re.IGNORECASE)
+    return {
+        'tipo': 'bl_personal',
+        'cantidad': int(cantidad) if cantidad else None,
+        'nombre': nombre,
+        'destino': destino,
+        'fecha': detect_date(sin_nombre, today) or (today or date.today()),
+        'hora_entrega': detect_hora_entrega(sin_cantidad) or detect_hora(sin_cantidad),
+        'guide': capture_name(sin_nombre, r'\bgu[ií]a\b'),
+    }
+
+
 def campos_sueltos(text: str) -> dict:
     """
     Datos que llegan después, sin actividad ni fecha:

@@ -63,6 +63,23 @@ def _buscar(service, filename: str, folder_id: str):
     return archivos[0]['id'] if archivos else None
 
 
+def buscar_link(filename: str, folder_id: str = None) -> str | None:
+    """El link de una planilla que ya está en la carpeta, sin volver a subirla."""
+    carpeta = _limpiar_folder_id(folder_id) or FOLDER_ID
+    if not carpeta or not os.environ.get('GOOGLE_CREDENTIALS_JSON'):
+        return None
+    try:
+        service = _get_service()
+        file_id = _buscar(service, filename, carpeta)
+        if not file_id:
+            return None
+        return service.files().get(fileId=file_id, fields='webViewLink',
+                                   supportsAllDrives=True).execute().get('webViewLink')
+    except Exception as e:
+        logger.error(f"[Drive] No pude buscar {filename}: {str(e)[:200]}")
+        return None
+
+
 def upload_file(filepath: str, filename: str, folder_id: str = None) -> str | None:
     """
     Sube un archivo a Google Drive. Si ya hay uno con el mismo nombre en la

@@ -409,6 +409,32 @@ def agregar_nota(fecha, texto: str, pax=None, guide=None, hora_entrega=None) -> 
     ])
 
 
+def bl_personal_actividad(nombre: str = None) -> str:
+    """Lo que se lee en la columna Actividad: el nombre que pusieron o 'BOX LUNCH PERSONAL'."""
+    return (nombre or 'Box lunch personal').strip().upper()
+
+
+def agregar_bl_personal(fecha, cantidad, nombre: str = None, guide=None,
+                        hora_entrega=None) -> dict:
+    """
+    Un despacho de box lunch solo para el personal, sin salida detrás:
+    Cantidad "3 perso" y Detalles "3 BL perso", como el personal de las salidas.
+    Se borra igual que una nota, por el texto de la columna Actividad.
+    """
+    cant = str(cantidad or '').strip()
+    return escribir_en_dia(fecha, [
+        hora_entrega or '',
+        '',                                  # Cliente
+        f"{cant} perso" if cant else '',
+        '',                                  # Hotel
+        bl_personal_actividad(nombre),       # Actividad
+        f"{cant} BL perso" if cant else 'BL perso',
+        (guide or '').upper(),
+        '',                                  # Transporte
+        '',                                  # Observaciones
+    ])
+
+
 def borrar_nota(fecha, texto: str) -> dict:
     """
     Saca de la planilla la fila de una nota. La busca por su texto dentro del

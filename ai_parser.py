@@ -77,6 +77,7 @@ def _tool_schema() -> dict:
                 'agency': {'type': 'string', 'description': 'Agencia o cliente corporativo que vende la salida (Say Hueque, GFT, Beyond BA…). No confundir con el nombre del pasajero.'},
                 'driver': {'type': 'string', 'description': 'Conductor o móvil ("Pablo", "SP 01", "H1").'},
                 'personal': {'type': 'integer', 'description': 'Cuánta gente de la empresa va ("2 perso", "+1 personal").'},
+                'ebike': {'type': 'boolean', 'description': 'MTB en bicis eléctricas ("ebike", "e-bikes", "bicis eléctricas").'},
                 'wetsuit': {'type': 'string', 'description': 'Talles de botitas de neoprene, formato "38, 40, 42" o "2x40, 1x43".'},
                 'hora': {'type': 'string', 'description': 'Hora de retiro, formato "H:MM hs" (ej "9:30 hs").'},
                 'dietary_restrictions': {'type': 'string',
@@ -97,6 +98,7 @@ def _tool_schema() -> dict:
                             'hotel': {'type': 'string'}, 'hora': {'type': 'string'},
                             'driver': {'type': 'string'}, 'wetsuit': {'type': 'string'},
                             'personal': {'type': 'integer'},
+                            'ebike': {'type': 'boolean'},
                             'dietary_restrictions': {'type': 'string'},
                             'extras': {'type': 'array', 'items': {'type': 'string', 'enum': ['infusiones', 'sopa']}},
                         },
@@ -229,6 +231,7 @@ def _datos_create(out: dict) -> dict:
         'agency': out.get('agency'),
         'driver': out.get('driver'),
         'wetsuit': out.get('wetsuit'),
+        'ebike': bool(out.get('ebike')),
         'dietary_restrictions': out.get('dietary_restrictions'),
         'extras': [e for e in (out.get('extras') or []) if e in ('infusiones', 'sopa')],
     }

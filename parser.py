@@ -438,6 +438,12 @@ def detect_pax(text: str):
     return None
 
 
+def detect_ebike(text: str) -> bool:
+    """¿La salida de MTB es en bicis eléctricas? ("ebike", "e-bikes", "bicis eléctricas")."""
+    t = _sin_tildes(text.lower())
+    return bool(re.search(r'\be-?bikes?\b|\bbicis?\s+electricas?\b', t))
+
+
 def detect_personal(text: str):
     """Cuánta gente de la empresa va: '2 perso', '+1 personal', 'personal 2'."""
     t = _sin_tildes(text)
@@ -782,7 +788,7 @@ def merge_followup(text: str, pending: dict) -> dict | None:
     merged = dict(pending)
     changed = False
     for field in ('activity', 'site', 'pax', 'date', 'guide', 'client', 'hora', 'hotel',
-                  'agency', 'driver', 'wetsuit', 'personal', 'hora_entrega'):
+                  'agency', 'driver', 'wetsuit', 'personal', 'hora_entrega', 'ebike'):
         if new.get(field) and new[field] != pending.get(field):
             merged[field] = new[field]; changed = True
     if new.get('activity'):
@@ -835,6 +841,7 @@ def parse_message(text: str) -> dict:
     # ── Cantidad de pax ───────────────────────────────────────────────────────
     result['pax'] = detect_pax(text)
     result['personal'] = detect_personal(text)
+    result['ebike'] = detect_ebike(text)
 
     # ── Fecha ─────────────────────────────────────────────────────────────────
     result['date'] = detect_date(text)

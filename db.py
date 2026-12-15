@@ -54,6 +54,7 @@ def init_db():
             ('personal', 'INTEGER'),
             ('hora_entrega', 'TEXT'),
             ('despacho_fila', 'INTEGER'),
+            ('ebike', 'INTEGER DEFAULT 0'),
         ]:
             try:
                 conn.execute(f'ALTER TABLE excursions ADD COLUMN {col} {definition}')
@@ -97,8 +98,8 @@ def save_excursion(data: dict) -> int:
             INSERT INTO excursions
                 (date, activity, site, pax, guide, hotel, client,
                  gastronomy_type, dietary_restrictions, hora, planilla_path, calendar_event_id, extras,
-                 agency, driver, wetsuit, personal, hora_entrega)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                 agency, driver, wetsuit, personal, hora_entrega, ebike)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         ''', (
             data.get('date').isoformat() if data.get('date') else None,
             data.get('activity'),
@@ -115,6 +116,7 @@ def save_excursion(data: dict) -> int:
             ','.join(data.get('extras') or []) if isinstance(data.get('extras'), (list, tuple)) else data.get('extras'),
             data.get('agency'), data.get('driver'), data.get('wetsuit'), data.get('personal'),
             data.get('hora_entrega'),
+            1 if data.get('ebike') else 0,
         ))
         return cur.lastrowid
 

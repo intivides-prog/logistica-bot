@@ -585,10 +585,29 @@ def check() -> list:
 # que los confirman.
 
 BACKROADS_COLUMNAS = {'fecha': 0, 'grupo': 1, 'actividad': 2, 'servicio': 3,
-                      'pax': 4, 'personal': 5, 'regular': 11, 'veggie': 12,
+                      'pax': 4, 'personal': 5,
+                      'A': 6, 'B': 7, 'C': 8, 'D': 9, 'E': 10,
+                      'regular': 11, 'veggie': 12,
                       'vegan': 13, 'pescetarian': 14}
 BACKROADS_DIETAS = ('regular', 'veggie', 'vegan', 'pescetarian')
+BACKROADS_OPCIONES = ('A', 'B', 'C', 'D', 'E')
 BACKROADS_GRUPOS = ('Regular', 'Easygoing', 'Multi Adventure')
+
+
+def backroads_acepta(servicio: str) -> str:
+    """
+    Qué se completa en esa fila, según el servicio. El resto de las celdas
+    están en negro en la planilla y no se tocan.
+      curanto/EEPP → restricciones (Regular/Veggie/Vegan/Pescetarian)
+      BLT          → las opciones A a E que elige cada pasajero
+      otro         → nada más que pasajeros y personal (Choferes)
+    """
+    s = _sin_tildes(servicio or '')
+    if 'curanto' in s or 'eepp' in s:
+        return 'dietas'
+    if 'blt' in s:
+        return 'opciones'
+    return 'nada'
 
 
 def _id_backroads():
@@ -620,7 +639,9 @@ def _backroads_filas(valores) -> list:
                       'pax': str(completa[4]).strip(),
                       'personal': str(completa[5]).strip(),
                       'dietas': {d: str(completa[BACKROADS_COLUMNAS[d]]).strip()
-                                 for d in BACKROADS_DIETAS}})
+                                 for d in BACKROADS_DIETAS},
+                      'opciones': {o: str(completa[BACKROADS_COLUMNAS[o]]).strip()
+                                   for o in BACKROADS_OPCIONES}})
     return filas
 
 
@@ -644,9 +665,22 @@ def backroads_servicios(fecha: date) -> list:
         return []
 
 
+def _aviso_bloque(fila: dict, mandaste: str, acepta: str) -> str:
+    """Explica por qué no se puede cargar eso en esa fila."""
+    quees = f"{fila['grupo']} · {fila['actividad'] or 'sin actividad'} ({fila['servicio']})"
+    if acepta == 'dietas':
+        return (f"En {quees} las {mandaste} no van: es un día de curanto, "
+                "así que lleva restricciones (regular, veggie, vegan, pescetarian).")
+    if acepta == 'opciones':
+        return (f"En {quees} las {mandaste} no van: es un BLT, "
+                "así que cada pasajero elige una opción de la A a la E.")
+    return (f"En {quees} no se cargan {mandaste}: ese servicio solo lleva "
+            "pasajeros y personal.")
+
+
 def backroads_completar(fecha: date, grupo: str = None, actividad: str = None,
                         pax=None, personal=None, dietas: dict = None,
-                        servicio: str = None) -> dict:
+                        servicio: str = None, opciones: dict = None) -> dict:
     """
     Completa pasajeros, personal y dietas de un servicio ya cargado.
     Devuelve {'ok', 'fila', 'servicio', 'error', 'opciones'}.
@@ -676,15 +710,35 @@ def backroads_completar(fecha: date, grupo: str = None, actividad: str = None,
                                  for f in candidatas]}
 
         fila = candidatas[0]
-        nuevos = {}
+        acepta = backroads_acepta(fila['servicio'])
+        nuevos, ignorado = {}, None
+
         if pax is not None:
             nuevos[BACKROADS_COLUMNAS['pax']] = pax
         if personal is not None:
             nuevos[BACKROADS_COLUMNAS['personal']] = personal
-        for dieta, valor in (dietas or {}).items():
-            if dieta in BACKROADS_COLUMNAS:
-                nuevos[BACKROADS_COLUMNAS[dieta]] = valor
+
+        # Las restricciones solo existen los días de curanto; en los BLT cada
+        # pasajero elige una opción. Las celdas del otro bloque están en negro.
+        if dietas and acepta == 'dietas':
+            for dieta, valor in dietas.items():
+                if dieta in BACKROADS_COLUMNAS:
+                    nuevos[BACKROADS_COLUMNAS[dieta]] = valor
+        elif dietas:
+            ignorado = ('restricciones', acepta)
+
+        if opciones and acepta == 'opciones':
+            for letra, valor in opciones.items():
+                if letra in BACKROADS_COLUMNAS:
+                    nuevos[BACKROADS_COLUMNAS[letra]] = valor
+        elif opciones:
+            ignorado = ('opciones', acepta)
+
         if not nuevos:
+            if ignorado:
+                return {'ok': False, 'ignorado': ignorado, 'acepta': acepta,
+                        'servicio': fila,
+                        'error': _aviso_bloque(fila, *ignorado)}
             return {'ok': False, 'error': 'No me dijiste qué completar.'}
 
         actual = list(valores[fila['nro'] - 1]) + [''] * 15
@@ -701,7 +755,11 @@ def backroads_completar(fecha: date, grupo: str = None, actividad: str = None,
         final['personal'] = str(actual[BACKROADS_COLUMNAS['personal']]).strip()
         final['dietas'] = {d: str(actual[BACKROADS_COLUMNAS[d]]).strip()
                            for d in BACKROADS_DIETAS}
-        return {'ok': True, 'fila': fila['nro'], 'servicio': final}
+        final['opciones'] = {o: str(actual[BACKROADS_COLUMNAS[o]]).strip()
+                             for o in BACKROADS_OPCIONES}
+        return {'ok': True, 'fila': fila['nro'], 'servicio': final,
+                'acepta': acepta,
+                'aviso': _aviso_bloque(fila, *ignorado) if ignorado else None}
     except Exception as e:
         logger.error(f"[Backroads] No pude completar: {e}")
         return {'ok': False, 'error': str(e)[:200]}
@@ -720,10 +778,9 @@ def backroads_reconfirmacion(fecha: date) -> str | None:
         pax = s['pax'] or '?'
         personal = s['personal'] or '?'
         linea = f"{texto} · {s['servicio'] or '—'} {pax} + {personal} perso"
-        detalle = [f"{v} {d}" for d, v in s['dietas'].items()
-                   if d != 'regular' and v and v not in ('-', '0')]
+        detalle = backroads_detalle_texto(s)
         if detalle:
-            linea += ' (' + ' - '.join(detalle) + ')'
+            linea += f" ({detalle})"
         lineas.append(linea)
         if not s['pax']:
             faltan.append(texto)
@@ -738,6 +795,27 @@ def backroads_dietas_texto(s: dict) -> str:
     partes = [f"{v} {d}" for d, v in (s.get('dietas') or {}).items()
               if d != 'regular' and v and str(v) not in ('-', '0')]
     return ' - '.join(partes)
+
+
+def backroads_opciones_texto(s: dict) -> str:
+    """Las opciones elegidas, en corto: '2 A · 2 B · 1 C'."""
+    partes = [f"{v} {o}" for o in BACKROADS_OPCIONES
+              for v in [(s.get('opciones') or {}).get(o)]
+              if v and str(v) not in ('-', '0')]
+    return ' · '.join(partes)
+
+
+def backroads_detalle_texto(s: dict) -> str:
+    """
+    Lo que va en Observaciones: las opciones si es un BLT, las restricciones
+    si es un día de curanto.
+    """
+    acepta = backroads_acepta(s.get('servicio'))
+    if acepta == 'opciones':
+        return backroads_opciones_texto(s)
+    if acepta == 'dietas':
+        return backroads_dietas_texto(s)
+    return ''
 
 
 def backroads_cliente(s: dict) -> str:
@@ -758,9 +836,6 @@ def backroads_fila_despachos(s: dict) -> list:
     detalle = ' '.join(p for p in (pax, (s.get('servicio') or '').upper()) if p).strip()
     if personal:
         detalle = f"{detalle} + {personal} perso".strip(' +')
-    dietas = backroads_dietas_texto(s)
-    if dietas:
-        detalle += f" ({dietas})"
 
     return [
         '',                                           # Horario entrega
@@ -771,7 +846,7 @@ def backroads_fila_despachos(s: dict) -> list:
         detalle,                                      # Detalles
         '',                                           # Guía
         '',                                           # Transporte
-        '',                                           # Observaciones
+        backroads_detalle_texto(s),                   # Observaciones
     ]
 
 

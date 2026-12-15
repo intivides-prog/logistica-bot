@@ -1006,10 +1006,13 @@ async def _handle_backroads(update: Update, datos: dict):
             "¿De qué fecha? Ej: _\"Backroads Multi Adventure del 9/12, 12 pax, 2 veggie\"_",
             parse_mode='Markdown')
         return
-    if datos.get('pax') is None and datos.get('personal') is None and not datos.get('dietas'):
+    if (datos.get('pax') is None and datos.get('personal') is None
+            and not datos.get('dietas') and not datos.get('opciones')):
         await update.message.reply_text(
-            "¿Qué completo? Decime los pax, el personal o las dietas.\n"
-            "Ej: _\"Backroads Regular del 22/11, 13 pax, 4 perso, 1 veggie y 3 pescetarian\"_",
+            "¿Qué completo? Decime los pax, el personal, las opciones o las restricciones.\n"
+            "• BLT: _\"Backroads 27/11 cerro goye, 13 pax, 4 perso, 2 A, 2 B, 1 C, 5 D, 3 E\"_\n"
+            "• Curanto: _\"Backroads 22/11 valle encantado, 13 pax, 4 perso, "
+            "1 veggie y 3 pescetarian\"_",
             parse_mode='Markdown')
         return
 
@@ -1017,7 +1020,7 @@ async def _handle_backroads(update: Update, datos: dict):
         None, lambda: sheets_service.backroads_completar(
             datos['fecha'], datos.get('grupo'), datos.get('actividad'),
             datos.get('pax'), datos.get('personal'), datos.get('dietas'),
-            datos.get('servicio')))
+            datos.get('servicio'), datos.get('opciones')))
 
     if not resultado.get('ok'):
         texto = f"⚠️ {resultado.get('error')}"
@@ -1033,8 +1036,14 @@ async def _handle_backroads(update: Update, datos: dict):
         partes.append(f"{datos['pax']} pax")
     if datos.get('personal') is not None:
         partes.append(f"{datos['personal']} perso")
-    for dieta, valor in (datos.get('dietas') or {}).items():
-        partes.append(f"{valor} {dieta}")
+    if resultado.get('acepta') == 'dietas':
+        for dieta, valor in (datos.get('dietas') or {}).items():
+            partes.append(f"{valor} {dieta}")
+    if resultado.get('acepta') == 'opciones':
+        for letra, valor in sorted((datos.get('opciones') or {}).items()):
+            partes.append(f"{valor} opción {letra}")
+    if resultado.get('aviso'):
+        partes.append(f"_{resultado['aviso']}_")
 
     espejo = await _espejar_backroads(s)
     await update.message.reply_text(

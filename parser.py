@@ -169,6 +169,29 @@ DIETAS_BACKROADS = {
 }
 
 
+def detect_opciones_bl(t: str) -> dict:
+    """
+    Las opciones de box lunch que eligió cada pasajero: "2 A, 2 B, 1 C".
+    Una letra suelta después de un número es demasiado común en castellano
+    ("10 a las 8"), así que solo se toma en serio si el mensaje habla de
+    opciones o si vienen varias letras juntas, como en la planilla.
+    """
+    halladas = {}
+    # "2 A," · "2a" · "1 C" al final · "5 D 3 E"
+    for m in re.finditer(r'(\d+)\s*(?:opci(?:on|ón)(?:es)?\s*)?([a-e])'
+                         r'(?=\s*[,;.]|\s*\by\b|\s*$|\s+\d)', t):
+        halladas[m.group(2).upper()] = int(m.group(1))
+    # "opción A: 2" · "opcion b 3"
+    for m in re.finditer(r'opci(?:on|ón)(?:es)?\s*([a-e])\b\s*[:=]?\s*(\d+)', t):
+        halladas[m.group(1).upper()] = int(m.group(2))
+
+    if not halladas:
+        return {}
+    if 'opci' in t or len(halladas) >= 2:
+        return halladas
+    return {}
+
+
 def parse_backroads(text: str) -> dict | None:
     """
     "Backroads Multi Adventure del 9/12, 12 pax, 2 veggie y 1 vegan"
@@ -196,6 +219,8 @@ def parse_backroads(text: str) -> dict | None:
         m = re.search(r'\bson\s+(\d+)\b', t)
         pax = int(m.group(1)) if m else None
 
+    opciones = detect_opciones_bl(t)
+
     # La actividad y el servicio no se cargan: sirven para saber de qué fila habla
     # el mensaje cuando hay más de un servicio el mismo día.
     actividad = servicio = None
@@ -216,6 +241,7 @@ def parse_backroads(text: str) -> dict | None:
         'pax': pax,
         'personal': personal,
         'dietas': dietas,
+        'opciones': opciones,
     }
 
 

@@ -95,12 +95,14 @@ def _evento_backroads(s: dict) -> dict:
                                     s.get('actividad') or '') if p)
     if pax:
         titulo += f" x{pax}"
-    dietas = sheets_service.backroads_dietas_texto(s)
+    detalle = sheets_service.backroads_detalle_texto(s)
+    rotulo = ('Opciones' if sheets_service.backroads_acepta(s.get('servicio')) == 'opciones'
+              else 'Restricciones')
     partes = [
         f"Servicio: {s.get('servicio')}" if s.get('servicio') else '',
         f"Pasajeros: {pax}" if pax else 'Pasajeros: sin cargar',
         f"Personal: {personal}" if personal else '',
-        f"Restricciones: {dietas}" if dietas else '',
+        f"{rotulo}: {detalle}" if detalle else '',
     ]
     return {
         'summary': titulo,

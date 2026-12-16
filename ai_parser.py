@@ -32,7 +32,7 @@ DAY_NAMES = ['lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado', 'd
 
 UPDATE_ACTIONS = [
     'cancel', 'update_hora', 'update_guide', 'update_date', 'update_site',
-    'update_pax', 'update_hotel', 'update_agency', 'update_driver', 'update_wetsuit', 'update_client',
+    'update_pax', 'update_hotel', 'update_observaciones', 'update_agency', 'update_driver', 'update_wetsuit', 'update_client',
     'update_personal',
     'update_restrictions', 'set_restrictions', 'edit_item',
     'add_extra', 'remove_extra',

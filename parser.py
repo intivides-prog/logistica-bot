@@ -687,6 +687,45 @@ def detect_menores(text: str):
     return f"{n} menor" if n == 1 else f"{n} menores"
 
 
+# Cómo se anuncia una observación: "obs:", "observación:", "nota:", "aclaración:".
+# Se lee hasta el final del renglón, tal cual, porque suele ser prosa con comas:
+# "Silke alérgica al veneno de avispa, avisar al guía".
+# Entre la palabra y los dos puntos puede ir la identificación de la salida:
+# "obs del kayak del 23/12 guía Rodri: llegan tarde".
+_OBS_PREFIJO = re.compile(
+    r'\b(?:obs|observaci[oó]n(?:es)?|aclaraci[oó]n|nota|notas)\b[^:\n]{0,70}?:\s*(.+)',
+    re.IGNORECASE)
+
+
+def separar_observaciones(text: str):
+    """
+    Saca del mensaje lo que se dictó como observación y devuelve (texto libre,
+    resto del mensaje). Hay que sacarlo antes de leer los demás campos: si no,
+    una frase como "obs: el guía vuelve con ellos" termina poniendo un guía.
+    """
+    libres, resto = [], []
+    for linea in str(text or '').splitlines():
+        m = _OBS_PREFIJO.search(linea)
+        if m:
+            libre = m.group(1).strip(' .;,-')
+            if libre:
+                libres.append(libre)
+                resto.append(linea[:m.start()])
+                continue
+        resto.append(linea)
+    return ' · '.join(libres) or None, '\n'.join(resto)
+
+
+def detect_observaciones(text: str):
+    """Lo que va a la columna Observaciones: lo dictado con "obs:" más los menores."""
+    libre, resto = separar_observaciones(text)
+    partes = [libre] if libre else []
+    menores = detect_menores(resto)
+    if menores:
+        partes.append(menores)
+    return ' · '.join(partes) or None
+
+
 def detect_ebike(text: str) -> bool:
     """¿La salida de MTB es en bicis eléctricas? ("ebike", "e-bikes", "bicis eléctricas")."""
     t = _sin_tildes(text.lower())
@@ -1160,7 +1199,8 @@ def campos_sueltos(text: str) -> dict:
                      r'veh[ií]culo|vehiculo|m[oó]vil|movil|transporte|camioneta|combi|gu[ií]a|talles?|botitas?|'
                      r'perso\w*|entrega\w*|restricciones?|a\s+las?|se\s+llama|'
                      r'(?:pax|pasajeros?)\s+(?:es|son)|'
-                     r'sp\s+kawen|amarok|carlin\s+gho|galooper)\b', _sin_tildes(text)):
+                     r'sp\s+kawen|amarok|carlin\s+gho|galooper|'
+                     r'\bobs\b|observaci|aclaraci|menor(?:es)?|ni[nñ]os?)\b', _sin_tildes(text)):
         return {}
     return out
 
@@ -1219,6 +1259,9 @@ def update_is_complete(upd: dict) -> bool:
 
 
 def parse_message(text: str) -> dict:
+    # La observación se separa primero: es prosa libre y, si se deja, el resto
+    # del parseo la mina buscando guía, hotel o restricciones donde no las hay.
+    _obs_libre, text = separar_observaciones(text)
     result = {}
 
     # ── Actividad ────────────────────────────────────────────────────────────
@@ -1273,7 +1316,8 @@ def parse_message(text: str) -> dict:
     result['dietary_restrictions'] = parse_restricciones(text, pax=result.get('pax'))
 
     # ── Observaciones (por ahora: menores, que no se suman a los pax) ─────────
-    result['observaciones'] = detect_menores(text)
+    _menores = detect_menores(text)
+    result['observaciones'] = ' · '.join(x for x in (_obs_libre, _menores) if x) or None
 
     return result
 
@@ -1387,6 +1431,8 @@ def parse_update(text: str) -> dict | None:
         action = 'update_site'
     elif re.search(rf'{VERBS}\s+(?:los?\s+)?(?:pax|pasajeros?|cantidad)|son\s+\d+\s+pax\s+ahora|ahora\s+son\s+\d+', t):
         action = 'update_pax'
+    elif _OBS_PREFIJO.search(text) and separar_observaciones(text)[0]:
+        action = 'update_observaciones'
     elif re.search(rf'{VERBS}\s+(?:el\s+)?hotel|agrega[r]?\s+(?:el\s+)?hotel|nuevo\s+hotel', t):
         action = 'update_hotel'
     elif re.search(rf'{VERBS}\s+(?:la\s+)?agencia|agrega[r]?\s+(?:la\s+)?agencia|'
@@ -1504,6 +1550,11 @@ def parse_update(text: str) -> dict | None:
 
     elif action == 'update_pax':
         result['new_value'] = detect_pax(text)
+
+    elif action == 'update_observaciones':
+        # "la observación del kayak de Lark es: llegan tarde" → texto tal cual
+        libre, _ = separar_observaciones(text)
+        result['new_value'] = libre
 
     elif action == 'update_hotel':
         # "agrega el hotel Llao Llao al kayak de Lark" / "el hotel es Panamericano"

@@ -440,6 +440,20 @@ async def handle_update_request(update: Update, upd: dict):
         )
         await _regenerate_planilla()
 
+    elif action == 'update_observaciones':
+        if not new_value:
+            await update.message.reply_text(
+                "No entendí la observación. Ejemplo: "
+                "_\"la observación del kayak de Lark es: llegan tarde\"_", parse_mode='Markdown')
+            return
+        db.update_excursion(exc_id, 'observaciones', new_value)
+        await update.message.reply_text(
+            f"✅ Observaciones: *{new_value}*\n"
+            f"{exc['activity']} — {fecha_str} (Guía: {exc['guide'] or '—'})",
+            parse_mode='Markdown')
+        await _regenerate_planilla(update, exc_id)
+        return
+
     elif action == 'update_hotel':
         if not new_value:
             await update.message.reply_text("No entendí el hotel. Ejemplo: _\"agrega el hotel Llao Llao\"_", parse_mode='Markdown')
@@ -1462,7 +1476,7 @@ async def handle_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     )
 
 
-VERSION = "v19 — 16/12/2026"
+VERSION = "v20 — 16/12/2026"
 NOVEDADES = [
     "Mensajes largos con todos los datos juntos",
     "Varias reservas en un mismo mensaje",

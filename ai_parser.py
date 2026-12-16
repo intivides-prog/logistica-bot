@@ -237,6 +237,77 @@ def _datos_create(out: dict) -> dict:
     }
 
 
+_TOOL_RESTRICCIONES = {
+    'name': 'registrar_restricciones',
+    'description': 'Registra las restricciones alimentarias del pedido, una por tipo, con cuántas personas.',
+    'input_schema': {
+        'type': 'object',
+        'properties': {
+            'restricciones': {
+                'type': 'array',
+                'items': {
+                    'type': 'object',
+                    'properties': {
+                        'cantidad': {'type': 'integer', 'description': 'Cuántas personas. 1 si no lo dice.'},
+                        'tipo': {'type': 'string', 'description': (
+                            'Usá estos nombres cuando corresponda: "vegetariano/a", "vegano/a", '
+                            '"celíaco/a (sin TACC)", "sin TACC", "pescetariano/a", "sin lactosa", '
+                            '"diabético/a", "kosher", "halal", "alergia a <alimento>", "sin <alimento>". '
+                            'Si es otra cosa, describila en pocas palabras en castellano.')},
+                    },
+                    'required': ['cantidad', 'tipo'],
+                },
+            },
+        },
+        'required': ['restricciones'],
+    },
+}
+
+
+def ayudar_restricciones(text: str, pax: int | None = None) -> tuple:
+    """
+    Lee las restricciones con las reglas y, si quedó algo que las reglas no
+    reconocen (y está la IA), le pide a Claude que lo ordene.
+    Devuelve (restricciones, usó_ia). Si la IA no está o falla, queda lo de las reglas.
+    """
+    reglas, dudosas = rules_parser.parse_restricciones_detalle(text, pax)
+    if not dudosas or not _client:
+        return reglas, False
+    try:
+        resp = _client.messages.create(
+            model=MODEL,
+            max_tokens=400,
+            system=('Sos parte de un bot de logística de turismo aventura en Bariloche. '
+                    'Del mensaje, sacá SOLO las restricciones alimentarias de los pasajeros, '
+                    'con cuántas personas tiene cada una. No inventes: si algo no es una '
+                    'restricción alimentaria, dejalo afuera. No repitas un mismo tipo: sumá. '
+                    'No pierdas nada: si una restricción no tiene nombre conocido, escribila tal '
+                    'cual la puso el mensaje, y conservá las aclaraciones entre paréntesis '
+                    '(ej: "embarazada (sin fiambres crudos)"). '
+                    f'Las reglas leyeron: {reglas or "nada"}. No entendieron: {", ".join(dudosas)}.'),
+            tools=[_TOOL_RESTRICCIONES],
+            tool_choice={'type': 'tool', 'name': 'registrar_restricciones'},
+            messages=[{'role': 'user', 'content': text}],
+        )
+        block = next(b for b in resp.content if b.type == 'tool_use')
+        filas = block.input.get('restricciones') or []
+    except Exception as e:
+        logger.error(f"[IA] Error leyendo restricciones: {e}")
+        return reglas, False
+    partes = []
+    for f in filas:
+        tipo = str(f.get('tipo') or '').strip()
+        try:
+            n = max(1, int(f.get('cantidad') or 1))
+        except (TypeError, ValueError):
+            n = 1
+        if tipo:
+            partes.append(f"{n}x {tipo}")
+    ia = rules_parser.combinar_restricciones('', ', '.join(partes)) if partes else None
+    logger.info(f"[IA] Restricciones {text!r}: reglas={reglas!r} dudas={dudosas} → {ia!r}")
+    return (ia or reglas), bool(ia)
+
+
 def interpret(text: str, upcoming: list | None = None, pending: dict | None = None,
               today: date | None = None) -> dict | None:
     """
@@ -279,7 +350,12 @@ def interpret(text: str, upcoming: list | None = None, pending: dict | None = No
         return None
 
     if intent == 'create':
-        return {'intent': 'create', 'data': _datos_create(out)}
+        data = _datos_create(out)
+        reglas, dudosas = rules_parser.parse_restricciones_detalle(text, data.get('pax'))
+        if reglas and not dudosas:
+            data['dietary_restrictions'] = reglas   # mismo formato que el resto del bot
+        data['observaciones'] = rules_parser.detect_menores(text)   # menores: aparte de los pax
+        return {'intent': 'create', 'data': data}
 
     if intent == 'query':
         d = _to_date(out.get('query_date'))

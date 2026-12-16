@@ -120,9 +120,9 @@ def _mapa_de_dias(valores) -> list:
     return bloques
 
 
-def _leer_todo(service, planilla_id, hoja):
+def _leer_todo(service, planilla_id, hoja, hasta='I'):
     res = service.spreadsheets().values().get(
-        spreadsheetId=planilla_id, range=f"'{hoja}'!A:I").execute()
+        spreadsheetId=planilla_id, range=f"'{hoja}'!A:{hasta}").execute()
     return res.get('values', [])
 
 
@@ -134,6 +134,12 @@ def _primera_hoja(service, planilla_id):
 
 
 # ── Armar la fila a partir de una salida ──────────────────────────────────────
+
+def _observaciones(exc: dict) -> str:
+    """Columna OBSERVACIONES de DESPACHOS: CANCELADO y lo que se anotó (p. ej. '2 menores')."""
+    return ' · '.join(x for x in ('CANCELADO' if exc.get('cancelled') else '',
+                                  exc.get('observaciones') or '') if x)
+
 
 def armar_fila(exc: dict) -> list:
     """Pasa una salida del bot a las nueve columnas de la planilla."""
@@ -153,7 +159,7 @@ def armar_fila(exc: dict) -> list:
             generator.detalle_sin_planilla(actividad),
             (exc.get('guide') or '').upper(),
             (exc.get('driver') or '').upper(),
-            'CANCELADO' if exc.get('cancelled') else '',
+            _observaciones(exc),
         ]
 
     personal = exc.get('personal')
@@ -171,9 +177,7 @@ def armar_fila(exc: dict) -> list:
     if extras:
         detalles += ' + ' + ' + '.join(generator.EXTRAS_LABEL[e] for e in extras)
 
-    observaciones = ''
-    if exc.get('cancelled'):
-        observaciones = 'CANCELADO'
+    observaciones = _observaciones(exc)
 
     return [
         exc.get('hora_entrega') or '',
@@ -409,6 +413,32 @@ def agregar_nota(fecha, texto: str, pax=None, guide=None, hora_entrega=None) -> 
     ])
 
 
+def bl_personal_actividad(nombre: str = None) -> str:
+    """Lo que se lee en la columna Actividad: el nombre que pusieron o 'BOX LUNCH PERSONAL'."""
+    return (nombre or 'Box lunch personal').strip().upper()
+
+
+def agregar_bl_personal(fecha, cantidad, nombre: str = None, guide=None,
+                        hora_entrega=None) -> dict:
+    """
+    Un despacho de box lunch solo para el personal, sin salida detrás:
+    Cantidad "3 perso" y Detalles "3 BL perso", como el personal de las salidas.
+    Se borra igual que una nota, por el texto de la columna Actividad.
+    """
+    cant = str(cantidad or '').strip()
+    return escribir_en_dia(fecha, [
+        hora_entrega or '',
+        '',                                  # Cliente
+        f"{cant} perso" if cant else '',
+        '',                                  # Hotel
+        bl_personal_actividad(nombre),       # Actividad
+        f"{cant} BL perso" if cant else 'BL perso',
+        (guide or '').upper(),
+        '',                                  # Transporte
+        '',                                  # Observaciones
+    ])
+
+
 def borrar_nota(fecha, texto: str) -> dict:
     """
     Saca de la planilla la fila de una nota. La busca por su texto dentro del
@@ -622,20 +652,54 @@ def backroads_disponible() -> bool:
     return bool(GOOGLE_AVAILABLE and os.environ.get('GOOGLE_CREDENTIALS_JSON') and _id_backroads())
 
 
-def _backroads_filas(valores) -> list:
-    """Las filas de servicio: las que empiezan con una fecha que se pueda leer."""
+def _backroads_combinadas(service, planilla_id) -> dict:
+    """
+    Las celdas de fecha combinadas hacia abajo (dos servicios el mismo día).
+    La API solo devuelve el valor en la primera fila de la combinación: las
+    otras vienen vacías. Devuelve {fila de abajo: fila de arriba}, base 0.
+    """
+    meta = service.spreadsheets().get(spreadsheetId=planilla_id,
+                                      fields='sheets(merges)').execute()
+    combinadas = {}
+    for m in (meta.get('sheets') or [{}])[0].get('merges', []):
+        if m.get('startColumnIndex', 0) != 0:
+            continue
+        arriba, abajo = m.get('startRowIndex', 0), m.get('endRowIndex', 0)
+        for fila in range(arriba + 1, abajo):
+            combinadas[fila] = arriba
+    return combinadas
+
+
+def _backroads_filas(valores, combinadas: dict = None) -> list:
+    """
+    Las filas de servicio: las que tienen una fecha que se pueda leer, propia
+    o de una celda combinada con la de arriba, y alguna actividad o servicio.
+    Las que no tienen fecha (todavía sin definir) quedan afuera: ver
+    backroads_sin_fecha.
+    """
+    combinadas = combinadas or {}
     filas = []
     for i, fila in enumerate(valores):
-        if not fila or not str(fila[0]).strip():
+        if not fila:
             continue
-        fecha = leer_fecha(fila[0])
+        celda = str(fila[0]).strip()
+        if not celda and i in combinadas and combinadas[i] < len(valores) \
+                and valores[combinadas[i]]:
+            celda = str(valores[combinadas[i]][0]).strip()
+        if not celda:
+            continue
+        fecha = leer_fecha(celda)
         if not fecha:
             continue
         completa = list(fila) + [''] * (15 - len(fila))
+        actividad = str(completa[2]).strip()
+        servicio = str(completa[3]).strip()
+        if not actividad and not servicio:
+            continue      # fila de relleno: solo el grupo, nada que despachar
         filas.append({'nro': i + 1, 'fecha': fecha,
                       'grupo': str(completa[1]).strip(),
-                      'actividad': str(completa[2]).strip(),
-                      'servicio': str(completa[3]).strip(),
+                      'actividad': actividad,
+                      'servicio': servicio,
                       'pax': str(completa[4]).strip(),
                       'personal': str(completa[5]).strip(),
                       'dietas': {d: str(completa[BACKROADS_COLUMNAS[d]]).strip()
@@ -645,12 +709,40 @@ def _backroads_filas(valores) -> list:
     return filas
 
 
+def backroads_sin_fecha(valores, combinadas: dict = None) -> list:
+    """
+    Servicios cargados debajo de la tabla de fechas pero sin fecha propia ni
+    combinada: no se pueden poner en DESPACHOS hasta que tengan día.
+    """
+    combinadas = combinadas or {}
+    vistas_fechas = False
+    sueltas = []
+    for i, fila in enumerate(valores):
+        completa = list(fila) + [''] * (15 - len(fila))
+        if leer_fecha(str(completa[0]).strip()):
+            vistas_fechas = True
+            continue
+        if not vistas_fechas or str(completa[0]).strip() or i in combinadas:
+            continue
+        grupo, actividad, servicio = (str(c).strip() for c in completa[1:4])
+        if grupo and (actividad or servicio):
+            sueltas.append({'nro': i + 1, 'grupo': grupo,
+                            'actividad': actividad, 'servicio': servicio})
+    return sueltas
+
+
 def _leer_backroads():
     service = _servicio()
     planilla_id = _id_backroads()
     hoja, _ = _primera_hoja(service, planilla_id)
-    valores = _leer_todo(service, planilla_id, hoja)
-    return service, planilla_id, hoja, valores
+    # Hasta la O: las opciones D y E y las dietas están después de la I
+    valores = _leer_todo(service, planilla_id, hoja, hasta='O')
+    try:
+        combinadas = _backroads_combinadas(service, planilla_id)
+    except Exception as e:
+        logger.error(f"[Backroads] No pude leer las celdas combinadas: {e}")
+        combinadas = {}
+    return service, planilla_id, hoja, valores, combinadas
 
 
 def backroads_servicios(fecha: date) -> list:
@@ -658,8 +750,8 @@ def backroads_servicios(fecha: date) -> list:
     if not backroads_disponible():
         return []
     try:
-        _, _, _, valores = _leer_backroads()
-        return [f for f in _backroads_filas(valores) if f['fecha'] == fecha]
+        _, _, _, valores, combinadas = _leer_backroads()
+        return [f for f in _backroads_filas(valores, combinadas) if f['fecha'] == fecha]
     except Exception as e:
         logger.error(f"[Backroads] No pude leer la planilla: {e}")
         return []
@@ -688,8 +780,8 @@ def backroads_completar(fecha: date, grupo: str = None, actividad: str = None,
     if not backroads_disponible():
         return {'ok': False, 'error': 'La planilla de Backroads no está configurada.'}
     try:
-        service, planilla_id, hoja, valores = _leer_backroads()
-        candidatas = [f for f in _backroads_filas(valores) if f['fecha'] == fecha]
+        service, planilla_id, hoja, valores, combinadas = _leer_backroads()
+        candidatas = [f for f in _backroads_filas(valores, combinadas) if f['fecha'] == fecha]
         if not candidatas:
             return {'ok': False, 'error': f'No hay servicios cargados el {fecha.strftime("%d/%m/%Y")}.'}
         if grupo:
@@ -745,9 +837,11 @@ def backroads_completar(fecha: date, grupo: str = None, actividad: str = None,
         actual = actual[:15]
         for col, valor in nuevos.items():
             actual[col] = valor
+        # Solo de Pasajeros (E) a Pescetarian (O): la fecha, el grupo, la actividad
+        # y el servicio quedan como están (la fecha puede ser una celda combinada).
         service.spreadsheets().values().update(
-            spreadsheetId=planilla_id, range=f"'{hoja}'!A{fila['nro']}:O{fila['nro']}",
-            valueInputOption='USER_ENTERED', body={'values': [actual]}).execute()
+            spreadsheetId=planilla_id, range=f"'{hoja}'!E{fila['nro']}:O{fila['nro']}",
+            valueInputOption='USER_ENTERED', body={'values': [actual[4:15]]}).execute()
 
         # Cómo queda la fila después de escribir, para espejarla en DESPACHOS y el Calendar
         final = dict(fila)
@@ -823,27 +917,79 @@ def backroads_cliente(s: dict) -> str:
     return f"Backroads {s.get('grupo')}".strip() if s.get('grupo') else 'Backroads'
 
 
-def backroads_fila_despachos(s: dict) -> list:
-    """La fila que le corresponde a un servicio de Backroads en DESPACHOS."""
+# Qué tipo de actividad es cada lugar de la planilla de Backroads, para que en
+# DESPACHOS se lea como el resto ("TREKKING CERRO HUINCA"). Lo que no está acá
+# pasa tal cual, en mayúsculas.
+BACKROADS_TIPO_ACTIVIDAD = {
+    'cerro centinela': 'TREKKING', 'cerro huinca': 'TREKKING', 'huinca': 'TREKKING',
+    'challhuaco': 'TREKKING', 'pampa linda': 'TREKKING', 'cerro goye': 'TREKKING',
+    'cerro llao llao': 'HIKING', 'cerro otto': 'HIKING',
+}
+
+
+def backroads_actividad_despachos(actividad: str) -> str:
+    """'Cerro Huinca' → 'TREKKING CERRO HUINCA'; 'MTB' → 'MTB'."""
+    nombre = (actividad or '').strip()
+    tipo = BACKROADS_TIPO_ACTIVIDAD.get(_sin_tildes(nombre).lower())
+    if tipo and not _sin_tildes(nombre).lower().startswith(tipo.lower()):
+        nombre = f"{tipo} {nombre}"
+    return nombre.upper()
+
+
+def _backroads_cantidad(pax: str, personal: str) -> str:
+    """Lo de la columna Cantidad pax: '12 + 4 perso', '12' o '3 perso'."""
+    if pax and personal:
+        return f"{pax} + {personal} perso"
+    if personal:
+        return f"{personal} perso"
+    return pax
+
+
+def backroads_despacho_texto(s: dict) -> str:
+    """
+    Lo que se despacha, para la columna Detalles, con la misma forma que el
+    resto de la planilla ("12 BLT + 4 perso"):
+      BLT              → 12 BLT + 4 perso
+      EEPP + Curanto   → 13 EEPP + CURANTO + 4 perso
+      Personal         → 3 BL perso   (solo el personal lleva box lunch)
+      Choferes         → 2 choferes   (sin comida)
+      sin servicio     → 12 + 4 perso
+    """
     pax = str(s.get('pax') or '').strip()
     personal = str(s.get('personal') or '').strip()
-    cantidad = pax
-    if pax and personal:
-        cantidad = f"{pax} + {personal} perso"
-    elif personal and not pax:
-        cantidad = f"{personal} perso"
+    servicio = (s.get('servicio') or '').strip()
+    clave = _sin_tildes(servicio).lower()
 
-    detalle = ' '.join(p for p in (pax, (s.get('servicio') or '').upper()) if p).strip()
+    if clave.startswith('chofer'):
+        return f"{personal} choferes" if personal else 'Choferes'
+    if clave == 'personal':
+        return f"{personal} BL perso" if personal else 'BL perso'
+
+    servicio = servicio.upper()
+    # "BLT + Personal" en la planilla: el personal ya va aparte, con su número
+    servicio = re.sub(r'\s*\+\s*PERSONAL\b', '', servicio).strip()
+    texto = ' '.join(p for p in (pax, servicio) if p)
     if personal:
-        detalle = f"{detalle} + {personal} perso".strip(' +')
+        texto = f"{texto} + {personal} perso" if texto else f"{personal} perso"
+    return texto
 
+
+def backroads_fila_despachos(s: dict) -> list:
+    """
+    La fila que le corresponde a un servicio de Backroads en DESPACHOS.
+    Lo esencial: el grupo (Cliente), la actividad con su tipo, pax y personal,
+    y qué se despacha (Detalles). Observaciones lleva las opciones de BLT o las
+    restricciones del curanto, que es lo que se prepara.
+    """
+    pax = str(s.get('pax') or '').strip()
+    personal = str(s.get('personal') or '').strip()
     return [
         '',                                           # Horario entrega
         backroads_cliente(s),                         # Cliente
-        cantidad,                                     # Cantidad pax
+        _backroads_cantidad(pax, personal),           # Cantidad pax
         '',                                           # Hotel
-        (s.get('actividad') or '').upper(),           # Actividad
-        detalle,                                      # Detalles
+        backroads_actividad_despachos(s.get('actividad')),   # Actividad
+        backroads_despacho_texto(s),                  # Detalles
         '',                                           # Guía
         '',                                           # Transporte
         backroads_detalle_texto(s),                   # Observaciones
@@ -861,10 +1007,16 @@ def backroads_a_despachos(s: dict) -> dict:
     fecha = _como_fecha(s.get('fecha'))
     if not fecha:
         return {'ok': False, 'error': 'El servicio no tiene fecha.'}
+    if not any(str(s.get(k) or '').strip() for k in ('servicio', 'pax', 'personal')):
+        # Solo la actividad (ej. un rafting de otro prestador): nada que despachar
+        return {'ok': True, 'omitida': True, 'fila': None}
 
     nueva = backroads_fila_despachos(s)
     cliente = _sin_tildes(nueva[1]).strip()
-    actividad = _sin_tildes(nueva[4]).strip()
+    # La actividad como queda ahora y como la escribían las versiones anteriores
+    # (sin el tipo), así no se duplica la fila al volver a sincronizar.
+    actividades = {_sin_tildes(nueva[4]).strip(),
+                   _sin_tildes((s.get('actividad') or '').upper()).strip()}
     planilla_id = _id_planilla()
     try:
         service = _servicio()
@@ -878,7 +1030,7 @@ def backroads_a_despachos(s: dict) -> dict:
                     break
                 celdas = list(valores[nro - 1]) + [''] * 9
                 if (_sin_tildes(celdas[1]).strip() == cliente
-                        and _sin_tildes(celdas[4]).strip() == actividad):
+                        and _sin_tildes(celdas[4]).strip() in actividades):
                     _escribir(service, planilla_id, hoja, nro, nueva)
                     return {'ok': True, 'fila': nro, 'actualizada': True}
 
@@ -893,9 +1045,21 @@ def backroads_pendientes(desde: date) -> list:
     if not backroads_disponible():
         return []
     try:
-        _, _, _, valores = _leer_backroads()
-        filas = [f for f in _backroads_filas(valores) if f['fecha'] >= desde]
+        _, _, _, valores, combinadas = _leer_backroads()
+        filas = [f for f in _backroads_filas(valores, combinadas) if f['fecha'] >= desde]
         return sorted(filas, key=lambda f: (f['fecha'], f['grupo'], f['actividad']))
+    except Exception as e:
+        logger.error(f"[Backroads] No pude leer la planilla: {e}")
+        return []
+
+
+def backroads_sueltas() -> list:
+    """Los servicios de la planilla de Backroads que todavía no tienen fecha."""
+    if not backroads_disponible():
+        return []
+    try:
+        _, _, _, valores, combinadas = _leer_backroads()
+        return backroads_sin_fecha(valores, combinadas)
     except Exception as e:
         logger.error(f"[Backroads] No pude leer la planilla: {e}")
         return []
@@ -910,14 +1074,18 @@ def backroads_check() -> list:
         return ["❌ Falta la variable BACKROADS_SHEET_ID."]
     lineas = [f"Planilla: `{_id_backroads()}`"]
     try:
-        _, _, hoja, valores = _leer_backroads()
-        filas = _backroads_filas(valores)
+        _, _, hoja, valores, combinadas = _leer_backroads()
+        filas = _backroads_filas(valores, combinadas)
         sin_pax = [f for f in filas if not f['pax']]
         lineas.append(f"✅ La puedo leer. Hoja *{hoja}*, {len(filas)} servicios cargados.")
         if filas:
             fechas = [f['fecha'] for f in filas]
             lineas.append(f"Van del {min(fechas).strftime('%d/%m/%Y')} al {max(fechas).strftime('%d/%m/%Y')}.")
             lineas.append(f"Sin pasajeros cargados: {len(sin_pax)}.")
+        sueltas = backroads_sin_fecha(valores, combinadas)
+        if sueltas:
+            lineas.append(f"Sin fecha (no van a DESPACHOS): {len(sueltas)}, "
+                          f"filas {', '.join(str(f['nro']) for f in sueltas)}.")
     except Exception as e:
         err = str(e)
         lineas.append("❌ No pude abrirla: " + ('no está compartida con la cuenta del bot.'

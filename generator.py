@@ -524,6 +524,7 @@ TEMPLATES['FD Trekking Bella Vista / Goye'] = _variant('FD Trekking', default_si
 # Mismo equipo y gastronomía que los otros trekkings y MTB, cambia el destino
 TEMPLATES['FD Trekking Cerro Centinela'] = _variant('FD Trekking', default_site='Cerro Centinela (VLA)')
 TEMPLATES['HD MTB Bosque de Arrayanes'] = _variant('FD MTB', default_site='Bosque de Arrayanes (VLA)')
+TEMPLATES['FD MTB Senderos de la Estepa'] = _variant('FD MTB', default_site='Senderos de la Estepa')
 # Valle Asado: sitio por defecto
 TEMPLATES['Valle Asado'].setdefault('default_site', 'Valle Encantado')
 TEMPLATES['Rios y Lagos del Limay'].setdefault('default_site', 'Río Limay')
@@ -557,6 +558,7 @@ GASTRO_CODES = {
     'FD Valle Encantado Hiking':       'BLT',
     'FD Trekking Cerro Centinela':     'BLT',
     'HD MTB Bosque de Arrayanes':      'BLT',
+    'FD MTB Senderos de la Estepa':    'BLT',
 }
 
 # Cuánto personal lleva cada salida por defecto (guía + conductor, o solo guía)
@@ -590,6 +592,7 @@ DESPACHO_NOMBRES = {
     'Navegacion Regular':              'NAVEGACION REGULAR',
     'FD MTB':                          'HD MTB {sitio}',
     'HD MTB Bosque de Arrayanes':      'HD MTB BOSQUE DE ARRAYANES (VLA)',
+    'FD MTB Senderos de la Estepa':    'FD MTB SENDEROS DE LA ESTEPA',
     'Valle Asado':                     'VALLE ENCANTADO ASADO',
     'Valle Encantado Pollo':           'VALLE ENCANTADO POLLO',
     'Valle Encantado Trucha':          'VALLE ENCANTADO TRUCHA',
@@ -702,6 +705,8 @@ ACTIVITY_ALIASES = {
     'bella vista':         'FD Trekking Bella Vista / Goye',
     'centinela':           'FD Trekking Cerro Centinela',
     'arrayanes':           'HD MTB Bosque de Arrayanes',
+    'senderos de la estepa': 'FD MTB Senderos de la Estepa',
+    'estepa':              'FD MTB Senderos de la Estepa',
     'brazo tristeza':      'Brazo Tristeza REG TRF PVT',
     'cerro llao llao':     'HD Hiking Cerro Llao-Llao',
     'valle encantado hiking': 'FD Valle Encantado Hiking',

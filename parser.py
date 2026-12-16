@@ -598,8 +598,10 @@ ACTIVITY_RULES = [
     (r'bariloche\s+discover|\bdiscover\b',                          'Bariloche Discover'),
     (r'valle\s+encantado\s+hiking|hiking\s+valle\s+encantado',    'FD Valle Encantado Hiking'),
     (r'centinela',                                                  'FD Trekking Cerro Centinela'),
+    (r'senderos\s+de\s+la\s+estepa|\bestepa\b',                        'FD MTB Senderos de la Estepa'),
     (r'arrayanes',                                                  'HD MTB Bosque de Arrayanes'),
     (r'cerro\s+llao|llao\s*-?\s*llao\s+hiking|hiking\s+llao',     'HD Hiking Cerro Llao-Llao'),
+    (r'(naveg|barco|lancha).*tristeza|tristeza.*(naveg|barco|lancha)',  'Navegacion AC'),
     (r'brazo\s+tristeza|tristeza',                                  'Brazo Tristeza REG TRF PVT'),
     (r'\b(hd|half\s*day|medio\s*dia)\b.*\bkayak|\bkayak\b.*\b(hd|half\s*day|medio\s*dia)\b', 'HD Kayak'),
     (r'\bkayak\b.*\btrek|\btrek.*\bkayak\b',                       'FD Kayak y Trekking'),
@@ -854,6 +856,24 @@ _PALABRA = r"[A-Za-zÁÉÍÓÚÜÑáéíóúüñ][A-Za-zÁÉÍÓÚÜÑáéíóú
 # "Nido del Cóndor", "Alma del Lago", "Lagos y Montañas", "Juan de la Cruz".
 CONECTORES_NOMBRE = {'de', 'del', 'la', 'las', 'los', 'el', 'y'}
 
+# Guiones que unen dos partes de un nombre: "Lark - Melanie Gardner".
+GUIONES_NOMBRE = {'-', '–', '—'}
+
+# Códigos de reserva que van adentro del nombre: "APAT 6 - 191226", "H1", "02".
+# No puede tener ni ":" ni "/", para no confundirse con una hora o una fecha.
+_CODIGO_NOMBRE = re.compile(r'[A-Za-z]{0,4}\d{1,8}[A-Za-z]{0,3}')
+
+# Si después del número viene una de estas, el número era una cantidad y no
+# parte del nombre: "Juan 4 pax", "Rodri 2 perso".
+UNIDADES_TRAS_NUMERO = {'pax', 'paxs', 'perso', 'persos', 'persona', 'personas', 'personal',
+                        'hs', 'h', 'hora', 'horas', 'km', 'kms', 'kg', 'min', 'minutos',
+                        'vegetariano', 'vegetarianos', 'vegano', 'veganos', 'celiaco',
+                        'celiacos', 'veggie', 'talle', 'talles'}
+
+
+def _es_union(w: str) -> bool:
+    return _sin_tildes(w) in CONECTORES_NOMBRE or w in GUIONES_NOMBRE
+
 
 def capture_name(text: str, prefix: str, max_words: int = 2):
     """
@@ -871,36 +891,48 @@ def capture_name(text: str, prefix: str, max_words: int = 2):
         while i < len(tokens):
             crudo = tokens[i]
             w = crudo.strip('.,;:()[]')
-            if not re.fullmatch(_PALABRA, w):
-                break
             limpia = _sin_tildes(w)
+            es_palabra = bool(re.fullmatch(_PALABRA, w))
+            es_codigo = bool(_CODIGO_NOMBRE.fullmatch(w))
+            corta_aca = crudo.rstrip().endswith(('.', ',', ';'))
 
-            # "Nido del Cóndor", "Alma del Lago", "Juan de la Cruz": las palabritas
-            # de unión no cortan el nombre si después viene una palabra de verdad.
-            # Sí cortan cuando no hay nada más ("guía del", "cargalo de nuevo").
-            if limpia in CONECTORES_NOMBRE:
+            # "Nido del Cóndor", "Juan de la Cruz", "Lark - Melanie Gardner": las
+            # palabritas de unión y los guiones no cortan el nombre si después viene
+            # algo de verdad. Sí cortan cuando no hay nada más ("guía del").
+            if _es_union(w):
                 j = i
-                while (j < len(tokens)
-                       and _sin_tildes(tokens[j].strip('.,;:()[]')) in CONECTORES_NOMBRE):
+                while j < len(tokens) and _es_union(tokens[j].strip('.,;:()[]')):
                     j += 1
                 sigue = tokens[j].strip('.,;:()[]') if j < len(tokens) else ''
-                if (not sigue or not re.fullmatch(_PALABRA, sigue)
-                        or _sin_tildes(sigue) in STOP_NOMBRE
-                        or crudo.rstrip().endswith(('.', ',', ';'))):
+                sirve = bool(re.fullmatch(_PALABRA, sigue) or _CODIGO_NOMBRE.fullmatch(sigue))
+                if (not palabras or not sigue or not sirve
+                        or _sin_tildes(sigue) in STOP_NOMBRE or corta_aca):
                     break
                 palabras.extend(tokens[k].strip('.,;:()[]') for k in range(i, j))
                 i = j
                 continue
 
-            if limpia in STOP_NOMBRE:
+            # "APAT 6 - 191226", "SP Kawen 01": un número solo vale adentro de un
+            # nombre ya empezado, y nunca si lo que sigue es una unidad ("4 pax").
+            if es_codigo and not es_palabra:
+                sigue = tokens[i + 1].strip('.,;:()[]') if i + 1 < len(tokens) else ''
+                if not palabras or _sin_tildes(sigue) in UNIDADES_TRAS_NUMERO:
+                    break
+                palabras.append(w)
+                i += 1
+                if corta_aca:
+                    break
+                continue
+
+            if not es_palabra or limpia in STOP_NOMBRE:
                 break
             palabras.append(w)
             reales += 1
             i += 1
-            if reales >= max_words or crudo.rstrip().endswith(('.', ',', ';')):
+            if reales >= max_words or corta_aca:
                 break                    # "peninsula petit." termina ahí
-        while palabras and _sin_tildes(palabras[-1]) in CONECTORES_NOMBRE:
-            palabras.pop()               # nunca terminar en "de" o "del"
+        while palabras and _es_union(palabras[-1]):
+            palabras.pop()               # nunca terminar en "de", "del" o un guión
         if palabras:
             # 'lark' → 'Lark', pero 'GFT' queda como está. Las palabritas de unión
             # van en minúscula salvo que abran el nombre: "Nido del Cóndor", "Las Balsas".
@@ -1215,7 +1247,7 @@ def parse_message(text: str) -> dict:
 
     # ── Guía ─────────────────────────────────────────────────────────────────
     # La segunda palabra NO puede ser una palabra clave (hotel, pax, hay, etc.)
-    result['guide'] = capture_name(text, r'\b(?:gu[ií]a|guiada\s+por|gu[ií]ada\s+por|lo\s+lleva|la\s+lleva|va\s+con)\b')
+    result['guide'] = capture_name(text, r'\b(?:gu[ií]a|guiada\s+por|gu[ií]ada\s+por|lo\s+lleva|la\s+lleva|va\s+con)\b', max_words=3)
 
     # ── Agencia, conductor y talles de neoprene ──────────────────────────────
     result['agency']  = detect_agency(text)

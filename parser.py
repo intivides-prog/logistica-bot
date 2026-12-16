@@ -599,6 +599,11 @@ STOP_NOMBRE = {
 _PALABRA = r"[A-Za-zÁÉÍÓÚÜÑáéíóúüñ][A-Za-zÁÉÍÓÚÜÑáéíóúüñ'’.-]*"
 
 
+# Palabritas de unión que viven adentro de un nombre propio y no deberían cortarlo:
+# "Nido del Cóndor", "Alma del Lago", "Lagos y Montañas", "Juan de la Cruz".
+CONECTORES_NOMBRE = {'de', 'del', 'la', 'las', 'los', 'el', 'y'}
+
+
 def capture_name(text: str, prefix: str, max_words: int = 2):
     """
     Busca `prefix` (regex) y devuelve hasta `max_words` palabras siguientes,
@@ -610,20 +615,51 @@ def capture_name(text: str, prefix: str, max_words: int = 2):
         resto = text[m.end():]
         resto = re.sub(r'^\s*(?::|es|son|va\s+a\s+ser|ser[aá])?\s*', '', resto, flags=re.IGNORECASE)
         resto = resto.split('\n')[0]      # un dato por línea: no cruza al renglón siguiente
-        palabras = []
-        for tok in re.finditer(rf'\S+', resto):
-            crudo = tok.group(0)
+        tokens = [t.group(0) for t in re.finditer(r'\S+', resto)]
+        palabras, i, reales = [], 0, 0
+        while i < len(tokens):
+            crudo = tokens[i]
             w = crudo.strip('.,;:()[]')
             if not re.fullmatch(_PALABRA, w):
                 break
-            if _sin_tildes(w) in STOP_NOMBRE:
+            limpia = _sin_tildes(w)
+
+            # "Nido del Cóndor", "Alma del Lago", "Juan de la Cruz": las palabritas
+            # de unión no cortan el nombre si después viene una palabra de verdad.
+            # Sí cortan cuando no hay nada más ("guía del", "cargalo de nuevo").
+            if limpia in CONECTORES_NOMBRE:
+                j = i
+                while (j < len(tokens)
+                       and _sin_tildes(tokens[j].strip('.,;:()[]')) in CONECTORES_NOMBRE):
+                    j += 1
+                sigue = tokens[j].strip('.,;:()[]') if j < len(tokens) else ''
+                if (not sigue or not re.fullmatch(_PALABRA, sigue)
+                        or _sin_tildes(sigue) in STOP_NOMBRE
+                        or crudo.rstrip().endswith(('.', ',', ';'))):
+                    break
+                palabras.extend(tokens[k].strip('.,;:()[]') for k in range(i, j))
+                i = j
+                continue
+
+            if limpia in STOP_NOMBRE:
                 break
             palabras.append(w)
-            if len(palabras) >= max_words or crudo.rstrip().endswith(('.', ',', ';')):
+            reales += 1
+            i += 1
+            if reales >= max_words or crudo.rstrip().endswith(('.', ',', ';')):
                 break                    # "peninsula petit." termina ahí
+        while palabras and _sin_tildes(palabras[-1]) in CONECTORES_NOMBRE:
+            palabras.pop()               # nunca terminar en "de" o "del"
         if palabras:
-            # 'lark' → 'Lark', pero 'GFT' queda como está
-            return ' '.join(w.capitalize() if w.islower() else w for w in palabras)
+            # 'lark' → 'Lark', pero 'GFT' queda como está. Las palabritas de unión
+            # van en minúscula salvo que abran el nombre: "Nido del Cóndor", "Las Balsas".
+            salida = []
+            for pos, w in enumerate(palabras):
+                if pos and _sin_tildes(w) in CONECTORES_NOMBRE:
+                    salida.append(w.lower())
+                else:
+                    salida.append(w.capitalize() if w.islower() else w)
+            return ' '.join(salida)
     return None
 
 

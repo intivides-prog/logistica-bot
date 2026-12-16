@@ -1,0 +1,3 @@
+# Guardar siempre con finales de linea LF, aunque se edite en Windows.
+# Sin esto, un editor que reguarde un archivo lo muestra entero como modificado.
+* text=auto eol=lf

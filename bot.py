@@ -19,6 +19,7 @@ import parser as msg_parser
 import generator
 import scheduler as sched_module
 import calendar_service
+import backroads_lote
 import drive_service
 import ai_parser
 import planillas
@@ -68,8 +69,8 @@ async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         "/backroads — servicios de Backroads de mañana\n"
         "/avisos — a dónde llegan los avisos diarios\n"
         "/arreglarfechas — igualar el formato de las filas de fecha en DESPACHOS\n"
-        "/borrarbackroads — ver y sacar de DESPACHOS y del Calendar lo de Backroads desde "
-        "hoy (o /borrarbackroads 20/12); borra solo con /borrarbackroads confirmar\n"
+        "/borrarbackroads — ver y sacar de DESPACHOS y del Calendar solo lo que cargó la "
+        "sincronización de Backroads del 17/12; borra solo con /borrarbackroads confirmar\n"
         "/actualizarcalendario — poner los eventos de las próximas salidas con el formato "
         "nuevo (grupo, datos y link a la planilla)\n"
         "/version — qué versión del bot está corriendo\n\n"
@@ -1242,52 +1243,48 @@ async def cmd_backroads(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 
 async def cmd_borrarbackroads(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     """
-    Saca de DESPACHOS y del Calendar todo lo de Backroads desde una fecha (hoy si no
-    se dice), para volver a cargar por Telegram solo lo que haga falta.
+    Saca de DESPACHOS y del Calendar solo lo que cargó la sincronización de Backroads
+    del 17/12 sin que se pidiera por Telegram (la lista está en backroads_lote.py).
     Primero muestra qué borraría; borra solo con "/borrarbackroads confirmar".
     """
-    args = [a.lower() for a in (ctx.args or [])]
-    confirmar = 'confirmar' in args
-    otros = [a for a in (ctx.args or []) if a.lower() != 'confirmar']
-    desde = date.today()
-    if otros:
-        fecha = msg_parser.detect_date(' '.join(otros))
-        if fecha and (fecha - date.today()).days > 300:
-            fecha = fecha.replace(year=fecha.year - 1)   # "15/12" ya pasado: es este año
-        desde = fecha or desde
-
-    filas = await asyncio.get_event_loop().run_in_executor(
-        None, lambda: sheets_service.backroads_en_despachos(desde))
-    eventos = await asyncio.get_event_loop().run_in_executor(
-        None, lambda: calendar_service.backroads_eventos(desde))
-    desde_txt = desde.strftime('%d/%m/%Y')
+    confirmar = any(a.lower() == 'confirmar' for a in (ctx.args or []))
+    loop = asyncio.get_event_loop()
+    filas = await loop.run_in_executor(
+        None, lambda: sheets_service.backroads_lote_en_despachos(backroads_lote.FILAS))
+    eventos = await loop.run_in_executor(
+        None, lambda: calendar_service.backroads_creados_entre(
+            backroads_lote.DESDE, backroads_lote.CREADOS_DESDE, backroads_lote.CREADOS_HASTA))
     if not filas and not eventos:
-        await update.message.reply_text(f"No hay nada de Backroads desde el {desde_txt}.")
+        await update.message.reply_text(
+            "Ya no queda nada de lo que cargó la sincronización de Backroads del 17/12.")
         return
 
     if not confirmar:
-        lineas = [f"• {f['fecha'].strftime('%d/%m')} · {f['cliente']} · {f['actividad']}"
-                  for f in filas[:40]]
-        texto = (f"Desde el {desde_txt} hay de Backroads:\n"
-                 f"• {len(filas)} filas en DESPACHOS\n• {len(eventos)} eventos en el Calendar\n\n"
-                 + '\n'.join(lineas)
-                 + (f"\n...y {len(filas) - 40} filas más." if len(filas) > 40 else '')
-                 + "\n\nPara borrarlos mandá: /borrarbackroads "
-                 + (f"{desde.strftime('%d/%m')} " if otros else '') + "confirmar")
-        await update.message.reply_text(texto)
+        lineas = [f"• {f['fecha'].strftime('%d/%m')} · {f['cliente'][10:]} · "
+                  f"{f['actividad']} · {f['detalles']}" for f in filas]
+        lineas_cal = [f"• {ev['dia'].strftime('%d/%m')} · {ev['summary']}" for ev in eventos]
+        texto = ("Esto cargó la sincronización de Backroads del 17/12 (cerca de las 13:15) "
+                 "sin que se pidiera por Telegram:\n\n"
+                 f"DESPACHOS, {len(filas)} filas:\n" + '\n'.join(lineas) +
+                 f"\n\nCalendar, {len(eventos)} eventos:\n" +
+                 ('\n'.join(lineas_cal) if lineas_cal else '• ninguno') +
+                 "\n\nNo toco nada más. Para borrar solo esto mandá: /borrarbackroads confirmar")
+        # Telegram corta los mensajes de más de 4096 caracteres
+        for i in range(0, len(texto), 4000):
+            await update.message.reply_text(texto[i:i + 4000])
         return
 
-    res = await asyncio.get_event_loop().run_in_executor(
-        None, lambda: sheets_service.borrar_backroads_despachos(desde))
-    borrados = await asyncio.get_event_loop().run_in_executor(
-        None, lambda: calendar_service.borrar_backroads(desde))
-    db.olvidar_backroads(desde)
-    texto = f"🗑 Listo. Calendar: borré {borrados} eventos de Backroads."
+    res = await loop.run_in_executor(
+        None, lambda: sheets_service.borrar_filas_despachos([f['fila'] for f in filas]))
+    borrados = await loop.run_in_executor(
+        None, lambda: calendar_service.borrar_eventos([ev['id'] for ev in eventos]))
+    db.olvidar_eventos_backroads(borrados)
+    texto = f"🗑 Listo. Calendar: borré {len(borrados)} de {len(eventos)} eventos."
     if res.get('ok'):
-        texto += f"\nDESPACHOS: saqué {res['borradas']} filas de Backroads."
+        texto += f"\nDESPACHOS: saqué {res['borradas']} filas."
     else:
         texto += f"\n⚠️ En DESPACHOS no pude: {res.get('error')}"
-    texto += "\n\nDe acá en más solo entra lo que me mandes por acá."
+    texto += "\n\nLo demás quedó como estaba."
     await update.message.reply_text(texto)
 
 
@@ -1509,7 +1506,7 @@ async def handle_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     )
 
 
-VERSION = "v22 — 17/12/2026"
+VERSION = "v23 — 17/12/2026"
 NOVEDADES = [
     "Mensajes largos con todos los datos juntos",
     "Varias reservas en un mismo mensaje",

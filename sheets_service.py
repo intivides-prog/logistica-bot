@@ -481,55 +481,57 @@ def borrar_nota(fecha, texto: str) -> dict:
         return {'ok': False, 'error': str(e)[:200]}
 
 
-def backroads_en_despachos(desde) -> list:
+def backroads_lote_en_despachos(lote) -> list:
     """
-    Las filas de Backroads que hay en DESPACHOS desde una fecha:
-    [{'fila', 'fecha', 'cliente', 'actividad'}], en orden de la planilla.
+    Las filas de DESPACHOS que son exactamente las de un lote de Backroads:
+    misma fecha, Cliente, Actividad y Detalles, y con el Horario entrega vacío
+    (si alguien le puso hora, se pidió por Telegram y no es del lote).
+    lote: [(fecha iso, cliente, actividad, detalles)].
+    Devuelve [{'fila', 'fecha', 'cliente', 'actividad', 'detalles'}].
     """
     if not disponible():
         return []
-    desde = _como_fecha(desde)
+    from collections import Counter
+    faltan = Counter((str(f), c.strip(), a.strip(), d.strip()) for f, c, a, d in lote)
     service = _servicio()
     hoja, _ = _primera_hoja(service, _id_planilla())
     valores = _leer_todo(service, _id_planilla(), hoja)
     filas = []
     for b in _mapa_de_dias(valores):
-        if not b['fecha'] or not b['ultima'] or (desde and b['fecha'] < desde):
+        if not b['fecha'] or not b['ultima']:
             continue
         for nro in range(b['primera'], b['ultima'] + 1):
             if nro - 1 >= len(valores):
                 break
-            celdas = list(valores[nro - 1]) + [''] * 9
-            if _sin_tildes(celdas[1]).strip().startswith('backroads'):
-                filas.append({'fila': nro, 'fecha': b['fecha'],
-                              'cliente': str(celdas[1]).strip(),
-                              'actividad': str(celdas[4]).strip()})
+            celdas = [str(c).strip() for c in list(valores[nro - 1]) + [''] * 9]
+            clave = (b['fecha'].isoformat(), celdas[1], celdas[4], celdas[5])
+            if celdas[0] or not faltan.get(clave):
+                continue
+            faltan[clave] -= 1
+            filas.append({'fila': nro, 'fecha': b['fecha'], 'cliente': celdas[1],
+                          'actividad': celdas[4], 'detalles': celdas[5]})
     return filas
 
 
-def borrar_backroads_despachos(desde) -> dict:
-    """
-    Saca de DESPACHOS todas las filas de Backroads desde una fecha.
-    Solo filas cuyo Cliente empieza con "Backroads"; las filas de fecha quedan.
-    """
+def borrar_filas_despachos(nros: list) -> dict:
+    """Saca de DESPACHOS esas filas (números de fila de la planilla). Las de fecha quedan."""
     if not disponible():
         return {'ok': False, 'error': 'La planilla DESPACHOS no está configurada.'}
+    nros = sorted(set(int(n) for n in nros), reverse=True)
+    if not nros:
+        return {'ok': True, 'borradas': 0}
     try:
-        filas = backroads_en_despachos(desde)
-        if not filas:
-            return {'ok': True, 'borradas': 0}
         service = _servicio()
         _, hoja_id = _primera_hoja(service, _id_planilla())
         # de abajo para arriba, así los números de fila no se corren
         pedidos = [{'deleteDimension': {'range': {
             'sheetId': hoja_id, 'dimension': 'ROWS',
-            'startIndex': f['fila'] - 1, 'endIndex': f['fila']}}}
-            for f in sorted(filas, key=lambda f: f['fila'], reverse=True)]
+            'startIndex': n - 1, 'endIndex': n}}} for n in nros]
         service.spreadsheets().batchUpdate(spreadsheetId=_id_planilla(),
                                            body={'requests': pedidos}).execute()
-        return {'ok': True, 'borradas': len(filas)}
+        return {'ok': True, 'borradas': len(nros)}
     except Exception as e:
-        logger.error(f"[Despachos] No pude borrar las filas de Backroads: {e}")
+        logger.error(f"[Despachos] No pude borrar las filas: {e}")
         return {'ok': False, 'error': str(e)[:200]}
 
 

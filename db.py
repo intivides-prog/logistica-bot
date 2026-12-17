@@ -270,11 +270,14 @@ def set_backroads_sync(clave: str, calendar_event_id=None, despacho_fila=None,
             (clave, calendar_event_id, despacho_fila, hora_entrega))
 
 
-def olvidar_backroads(desde) -> None:
-    """Borra lo que el bot recordaba de Backroads (eventos, filas, horas) desde una fecha."""
+def olvidar_eventos_backroads(event_ids: list) -> None:
+    """Olvida los servicios de Backroads que apuntaban a esos eventos (ya borrados)."""
+    ids = list(event_ids or [])
+    if not ids:
+        return
     with get_conn() as conn:
-        conn.execute("DELETE FROM backroads_sync WHERE substr(clave, 1, 10) >= ?",
-                     (desde.isoformat(),))
+        conn.execute(f"DELETE FROM backroads_sync WHERE calendar_event_id IN "
+                     f"({','.join('?' * len(ids))})", ids)
 
 
 # ── Notas sueltas ─────────────────────────────────────────────────────────────

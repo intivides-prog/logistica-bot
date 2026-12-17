@@ -216,6 +216,7 @@ def backroads_eventos(desde: date) -> list:
                 'id': ev['id'],
                 'dia': dia,
                 'dia_entero': 'date' in inicio,
+                'creado': ev.get('created') or '',
                 'summary': ev.get('summary') or '',
                 'description': ev.get('description') or '',
             })
@@ -250,13 +251,30 @@ def backroads_buscar(eventos: list, s: dict, usados: set = None):
     return candidatos[0][2]
 
 
-def borrar_backroads(desde: date) -> int:
-    """Borra del Calendar todos los eventos de Backroads desde una fecha. Devuelve cuántos."""
-    borrados = 0
+def backroads_creados_entre(desde: date, creados_desde, creados_hasta) -> list:
+    """
+    Los eventos de Backroads (desde una fecha) que se crearon en esa ventana de
+    tiempo y siguen sin hora: el título todavía dice "hora a confirmar". Si alguien
+    le puso la hora por Telegram después, el título cambió y no entra.
+    """
+    from datetime import datetime as _dt
+    elegidos = []
     for ev in backroads_eventos(desde):
-        if delete_excursion(ev['id']):
-            borrados += 1
-    return borrados
+        try:
+            creado = _dt.fromisoformat(ev['creado'].replace('Z', '+00:00'))
+        except (ValueError, AttributeError):
+            continue
+        if not (creados_desde <= creado <= creados_hasta):
+            continue
+        if 'hora a confirmar' not in ev['summary'].lower():
+            continue
+        elegidos.append(ev)
+    return elegidos
+
+
+def borrar_eventos(ids: list) -> list:
+    """Borra esos eventos del Calendar. Devuelve los ids que pudo borrar."""
+    return [i for i in ids if delete_excursion(i)]
 
 
 def add_nota(dia: date, texto: str, pax=None, guide=None) -> tuple:

@@ -242,6 +242,8 @@ def parse_backroads(text: str) -> dict | None:
         'personal': personal,
         'dietas': dietas,
         'opciones': opciones,
+        # "entrega 7:30", "despacho a las 8", "7:30 hs"
+        'hora_entrega': detect_hora_entrega(text) or detect_hora(text),
     }
 
 

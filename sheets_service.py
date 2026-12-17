@@ -670,6 +670,37 @@ def _backroads_combinadas(service, planilla_id) -> dict:
     return combinadas
 
 
+def normalizar_hora(texto) -> str | None:
+    """'7:30', '7:30:00', '07.30 hs', '8 hs' → '7:30 hs'; lo que no es hora → None."""
+    t = str(texto or '').strip()
+    if not t:
+        return None
+    m = re.fullmatch(r'(\d{1,2})(?:[:.](\d{2}))?(?::\d{2})?\s*(?:hs?|horas)?\.?', t.lower())
+    if not m:
+        import parser as msg_parser
+        return msg_parser.detect_hora(t)
+    h, mins = int(m.group(1)), m.group(2) or '00'
+    if h > 23 or int(mins) > 59:
+        return None
+    return f"{h}:{mins} hs"
+
+
+def _backroads_col_hora(valores) -> int | None:
+    """
+    Si la planilla de Backroads tiene una columna de horario (encabezado con
+    "hora" o "entrega" en la fila de Fecha, Grupo...), su índice. Hoy no la tiene:
+    la hora llega por mensaje. Si un día la agregan, el bot la lee sola.
+    """
+    for fila in valores:
+        if fila and _sin_tildes(fila[0]).strip() == 'fecha':
+            for i, celda in enumerate(fila):
+                t = _sin_tildes(celda)
+                if 'hora' in t or 'entrega' in t:
+                    return i
+            return None
+    return None
+
+
 def _backroads_filas(valores, combinadas: dict = None) -> list:
     """
     Las filas de servicio: las que tienen una fecha que se pueda leer, propia
@@ -678,6 +709,7 @@ def _backroads_filas(valores, combinadas: dict = None) -> list:
     backroads_sin_fecha.
     """
     combinadas = combinadas or {}
+    col_hora = _backroads_col_hora(valores)
     filas = []
     for i, fila in enumerate(valores):
         if not fila:
@@ -694,9 +726,14 @@ def _backroads_filas(valores, combinadas: dict = None) -> list:
         completa = list(fila) + [''] * (15 - len(fila))
         actividad = str(completa[2]).strip()
         servicio = str(completa[3]).strip()
+        if re.fullmatch(r'[-–—\s]+', servicio):
+            servicio = ''   # "-----": sin servicio
         if not actividad and not servicio:
             continue      # fila de relleno: solo el grupo, nada que despachar
-        filas.append({'nro': i + 1, 'fecha': fecha,
+        hora = None
+        if col_hora is not None and col_hora < len(completa):
+            hora = normalizar_hora(completa[col_hora])
+        filas.append({'nro': i + 1, 'fecha': fecha, 'hora_entrega': hora,
                       'grupo': str(completa[1]).strip(),
                       'actividad': actividad,
                       'servicio': servicio,
@@ -736,7 +773,7 @@ def _leer_backroads():
     planilla_id = _id_backroads()
     hoja, _ = _primera_hoja(service, planilla_id)
     # Hasta la O: las opciones D y E y las dietas están después de la I
-    valores = _leer_todo(service, planilla_id, hoja, hasta='O')
+    valores = _leer_todo(service, planilla_id, hoja, hasta='Z')
     try:
         combinadas = _backroads_combinadas(service, planilla_id)
     except Exception as e:
@@ -772,7 +809,8 @@ def _aviso_bloque(fila: dict, mandaste: str, acepta: str) -> str:
 
 def backroads_completar(fecha: date, grupo: str = None, actividad: str = None,
                         pax=None, personal=None, dietas: dict = None,
-                        servicio: str = None, opciones: dict = None) -> dict:
+                        servicio: str = None, opciones: dict = None,
+                        hora_entrega: str = None) -> dict:
     """
     Completa pasajeros, personal y dietas de un servicio ya cargado.
     Devuelve {'ok', 'fila', 'servicio', 'error', 'opciones'}.
@@ -826,6 +864,21 @@ def backroads_completar(fecha: date, grupo: str = None, actividad: str = None,
         elif opciones:
             ignorado = ('opciones', acepta)
 
+        col_hora = _backroads_col_hora(valores)
+        if hora_entrega and col_hora is not None:
+            letra = chr(ord('A') + col_hora)
+            service.spreadsheets().values().update(
+                spreadsheetId=planilla_id, range=f"'{hoja}'!{letra}{fila['nro']}",
+                valueInputOption='USER_ENTERED',
+                body={'values': [[hora_entrega.replace(' hs', '')]]}).execute()
+
+        if not nuevos and hora_entrega and not ignorado:
+            # Solo la hora: no hay nada más que escribir en la planilla
+            final = dict(fila)
+            final['hora_entrega'] = hora_entrega
+            return {'ok': True, 'fila': fila['nro'], 'servicio': final, 'acepta': acepta,
+                    'aviso': None}
+
         if not nuevos:
             if ignorado:
                 return {'ok': False, 'ignorado': ignorado, 'acepta': acepta,
@@ -851,6 +904,8 @@ def backroads_completar(fecha: date, grupo: str = None, actividad: str = None,
                            for d in BACKROADS_DIETAS}
         final['opciones'] = {o: str(actual[BACKROADS_COLUMNAS[o]]).strip()
                              for o in BACKROADS_OPCIONES}
+        if hora_entrega:
+            final['hora_entrega'] = hora_entrega
         return {'ok': True, 'fila': fila['nro'], 'servicio': final,
                 'acepta': acepta,
                 'aviso': _aviso_bloque(fila, *ignorado) if ignorado else None}
@@ -974,6 +1029,10 @@ def backroads_despacho_texto(s: dict) -> str:
     return texto
 
 
+# Lo que va en Horario entrega cuando todavía no se sabe la hora
+BACKROADS_SIN_HORA = ''   # sin hora cargada, la celda queda vacía (no "A coordinar")
+
+
 def backroads_fila_despachos(s: dict) -> list:
     """
     La fila que le corresponde a un servicio de Backroads en DESPACHOS.
@@ -984,7 +1043,7 @@ def backroads_fila_despachos(s: dict) -> list:
     pax = str(s.get('pax') or '').strip()
     personal = str(s.get('personal') or '').strip()
     return [
-        '',                                           # Horario entrega
+        s.get('hora_entrega') or BACKROADS_SIN_HORA,  # Horario entrega
         backroads_cliente(s),                         # Cliente
         _backroads_cantidad(pax, personal),           # Cantidad pax
         '',                                           # Hotel
@@ -1031,10 +1090,17 @@ def backroads_a_despachos(s: dict) -> dict:
                 celdas = list(valores[nro - 1]) + [''] * 9
                 if (_sin_tildes(celdas[1]).strip() == cliente
                         and _sin_tildes(celdas[4]).strip() in actividades):
+                    hora = s.get('hora_entrega')
+                    if not hora and str(celdas[0]).strip():
+                        # Sin hora nueva: queda la que ya tenía la fila
+                        nueva[0] = str(celdas[0]).strip()
+                        hora = normalizar_hora(nueva[0])
                     _escribir(service, planilla_id, hoja, nro, nueva)
-                    return {'ok': True, 'fila': nro, 'actualizada': True}
+                    return {'ok': True, 'fila': nro, 'actualizada': True, 'hora': hora}
 
-        return escribir_en_dia(fecha, nueva)
+        res = escribir_en_dia(fecha, nueva)
+        res['hora'] = s.get('hora_entrega')
+        return res
     except Exception as e:
         logger.error(f"[Despachos] No pude espejar el servicio de Backroads: {e}")
         return {'ok': False, 'error': str(e)[:200]}

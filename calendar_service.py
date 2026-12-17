@@ -102,8 +102,16 @@ def _backroads_link() -> str:
     return f"https://docs.google.com/spreadsheets/d/{planilla_id}/edit" if planilla_id else ''
 
 
+# Si todavía no se sabe a qué hora se despacha, el evento va a esta hora y lo dice
+BACKROADS_HORA_SIN_CARGAR = '8:00'
+BACKROADS_DURACION_MIN = 30
+
+
 def _evento_backroads(s: dict) -> dict:
-    """Un servicio de Backroads como evento de día entero: la planilla no tiene hora."""
+    """
+    Un servicio de Backroads como tarea a la hora del despacho (no de día entero).
+    Sin hora cargada va a las 8:00 y el título dice "hora a confirmar".
+    """
     import sheets_service
     from datetime import timedelta as _td
     dia = s['fecha']
@@ -111,9 +119,12 @@ def _evento_backroads(s: dict) -> dict:
     personal = str(s.get('personal') or '').strip()
     grupo = f"Backroads {s.get('grupo') or ''}".strip()
     actividad = _backroads_actividad(s.get('actividad'))
+    hora = s.get('hora_entrega')
     titulo = ' · '.join(p for p in (grupo, actividad) if p)
     if pax:
         titulo += f" x{pax}"
+    if not hora:
+        titulo += ' (hora a confirmar)'
     detalle = sheets_service.backroads_detalle_texto(s)
     rotulo = ('Opciones' if sheets_service.backroads_acepta(s.get('servicio')) == 'opciones'
               else 'Restricciones')
@@ -127,6 +138,7 @@ def _evento_backroads(s: dict) -> dict:
         gente = "Pax: sin cargar"
     link = _backroads_link()
     partes = [
+        f"Despacho: {hora}" if hora else "Despacho: hora sin cargar (puse las 8:00)",
         f"Grupo: {grupo}",
         f"Actividad: {actividad}" if actividad else '',
         gente,
@@ -134,11 +146,13 @@ def _evento_backroads(s: dict) -> dict:
         f"{rotulo}: {detalle}" if detalle else '',
         f"\nPlanilla de Backroads: {link}" if link else '',
     ]
+    inicio = _hora_inicio({'hora': hora or BACKROADS_HORA_SIN_CARGAR}, dia)
     return {
         'summary': titulo,
         'description': '\n'.join(p for p in partes if p),
-        'start': {'date': dia.isoformat()},
-        'end':   {'date': (dia + _td(days=1)).isoformat()},
+        'start': {'dateTime': inicio.isoformat(), 'timeZone': 'America/Argentina/Buenos_Aires'},
+        'end':   {'dateTime': (inicio + _td(minutes=BACKROADS_DURACION_MIN)).isoformat(),
+                  'timeZone': 'America/Argentina/Buenos_Aires'},
         'colorId': '7',   # celeste: los servicios de Backroads
     }
 
@@ -165,6 +179,108 @@ def guardar_backroads(s: dict, event_id: str = None) -> tuple:
     except Exception as e:
         print(f"[Calendar] Error con el servicio de Backroads: {e}")
         return None, None
+
+
+def _sin_tildes(texto: str) -> str:
+    import unicodedata
+    texto = unicodedata.normalize('NFKD', str(texto or '').lower())
+    return ''.join(c for c in texto if not unicodedata.combining(c))
+
+
+def backroads_eventos(desde: date) -> list:
+    """
+    Los eventos de Backroads que ya están en el Calendar desde una fecha
+    (los que puso el bot: el título empieza con "Backroads").
+    Cada uno trae id, día, si es de día entero, título y descripción.
+    """
+    if not os.environ.get('GOOGLE_CREDENTIALS_JSON') or not isinstance(desde, date):
+        return []
+    service = _get_service()
+    time_min = datetime(desde.year, desde.month, desde.day).isoformat() + '-03:00'
+    eventos, token = [], None
+    while True:
+        r = service.events().list(calendarId=CALENDAR_ID, q='Backroads', timeMin=time_min,
+                                  singleEvents=True, maxResults=250,
+                                  pageToken=token).execute()
+        for ev in r.get('items', []):
+            if ev.get('status') == 'cancelled':
+                continue
+            if not (ev.get('summary') or '').startswith('Backroads'):
+                continue
+            inicio = ev.get('start') or {}
+            texto_dia = inicio.get('date') or (inicio.get('dateTime') or '')[:10]
+            try:
+                dia = date.fromisoformat(texto_dia)
+            except ValueError:
+                continue
+            eventos.append({
+                'id': ev['id'],
+                'dia': dia,
+                'dia_entero': 'date' in inicio,
+                'summary': ev.get('summary') or '',
+                'description': ev.get('description') or '',
+            })
+        token = r.get('nextPageToken')
+        if not token:
+            return eventos
+
+
+def backroads_buscar(eventos: list, s: dict, usados: set = None):
+    """
+    El evento que ya había para un servicio de Backroads: mismo día y misma
+    actividad. Sirve cuando el bot no tiene guardado el id (o cambió el grupo
+    en la planilla), así lo corrige en vez de poner otro al lado.
+    Prefiere el que además nombra al mismo grupo. Devuelve el id o None.
+    """
+    usados = usados if usados is not None else set()
+    fecha = s.get('fecha')
+    actividades = {_sin_tildes(a) for a in (s.get('actividad'),
+                                             _backroads_actividad(s.get('actividad'))) if a}
+    grupo = _sin_tildes(s.get('grupo'))
+    candidatos = []
+    for ev in eventos:
+        if ev['id'] in usados or ev['dia'] != fecha:
+            continue
+        texto = _sin_tildes(ev['summary'] + '\n' + ev['description'])
+        if actividades and not any(a in texto for a in actividades):
+            continue
+        candidatos.append((grupo and grupo in texto, ev['dia_entero'], ev['id']))
+    if not candidatos:
+        return None
+    candidatos.sort(reverse=True)
+    return candidatos[0][2]
+
+
+def backroads_a_horario(ev: dict, hora: str = None) -> bool:
+    """
+    Pasa un evento de Backroads de día entero a tarea con horario: a la hora del
+    despacho, o a las 8:00 con "(hora a confirmar)" en el título si no se sabe.
+    Deja el resto del evento como estaba.
+    """
+    from datetime import timedelta as _td
+    titulo = ev['summary']
+    descripcion = ev['description']
+    if not hora and 'hora a confirmar' not in titulo:
+        titulo += ' (hora a confirmar)'
+    if not descripcion.startswith('Despacho:'):
+        linea = f"Despacho: {hora}" if hora else "Despacho: hora sin cargar (puse las 8:00)"
+        descripcion = linea + ('\n' + descripcion if descripcion else '')
+    inicio = _hora_inicio({'hora': hora or BACKROADS_HORA_SIN_CARGAR}, ev['dia'])
+    cuerpo = {
+        'summary': titulo,
+        'description': descripcion,
+        'start': {'dateTime': inicio.isoformat(), 'date': None,
+                  'timeZone': 'America/Argentina/Buenos_Aires'},
+        'end':   {'dateTime': (inicio + _td(minutes=BACKROADS_DURACION_MIN)).isoformat(),
+                  'date': None, 'timeZone': 'America/Argentina/Buenos_Aires'},
+    }
+    try:
+        _get_service().events().patch(calendarId=CALENDAR_ID, eventId=ev['id'],
+                                      body=cuerpo).execute()
+        return True
+    except Exception as e:
+        print(f"[Calendar] No pude pasar a horario el evento de Backroads {ev['id']}: {e}")
+        return False
 
 
 def add_nota(dia: date, texto: str, pax=None, guide=None) -> tuple:

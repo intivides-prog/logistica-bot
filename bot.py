@@ -69,6 +69,8 @@ async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         "/backroads — servicios de Backroads de mañana\n"
         "/avisos — a dónde llegan los avisos diarios\n"
         "/arreglarfechas — igualar el formato de las filas de fecha en DESPACHOS\n"
+        "/backroadssinhora — ver los eventos de Backroads del Calendar que todavía no tienen "
+        "hora de entrega\n"
         "/borrarbackroads — ver y sacar de DESPACHOS y del Calendar solo lo que cargó la "
         "sincronización de Backroads del 17/12; borra solo con /borrarbackroads confirmar\n"
         "/actualizarcalendario — poner los eventos de las próximas salidas con el formato "
@@ -1288,6 +1290,40 @@ async def cmd_borrarbackroads(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(texto)
 
 
+async def cmd_backroadssinhora(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    """
+    Lista los eventos de Backroads del Calendar, de hoy en adelante, que todavía no
+    tienen la hora de entrega: los de día entero y los que dicen "hora a confirmar".
+    No cambia nada. Para pasarlos a tarea con horario alcanza con mandar la hora por
+    Telegram ("Backroads 18/12 pampa linda 7:15"): el bot corrige ese mismo evento.
+    """
+    loop = asyncio.get_event_loop()
+    try:
+        eventos = await loop.run_in_executor(
+            None, lambda: calendar_service.backroads_eventos(date.today()))
+    except Exception as e:
+        await update.message.reply_text(f"⚠️ No pude leer el Calendar: {e}")
+        return
+    del_lote = await loop.run_in_executor(
+        None, lambda: calendar_service.backroads_creados_entre(
+            backroads_lote.DESDE, backroads_lote.CREADOS_DESDE, backroads_lote.CREADOS_HASTA))
+    lote = {ev['id'] for ev in del_lote}
+    sin_hora = [ev for ev in eventos if ev['id'] not in lote and
+                (ev['dia_entero'] or 'hora a confirmar' in ev['summary'].lower())]
+    if not sin_hora:
+        await update.message.reply_text(
+            "Todos los eventos de Backroads de hoy en adelante ya tienen su hora de entrega.")
+        return
+    lineas = [f"• {ev['dia'].strftime('%d/%m')} · {ev['summary']}"
+              + (" (día entero)" if ev['dia_entero'] else '') for ev in sin_hora]
+    texto = (f"Eventos de Backroads sin hora de entrega ({len(sin_hora)}):\n"
+             + '\n'.join(lineas)
+             + "\n\nMandame la hora de cada uno, por ejemplo: Backroads 18/12 pampa linda 7:15, "
+               "y lo paso a tarea a esa hora. No toqué nada.")
+    for i in range(0, len(texto), 4000):
+        await update.message.reply_text(texto[i:i + 4000])
+
+
 async def cmd_testbackroads(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text("🔎 Probando la planilla de Backroads...")
     try:
@@ -1506,7 +1542,7 @@ async def handle_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     )
 
 
-VERSION = "v23 — 17/12/2026"
+VERSION = "v24 — 17/12/2026"
 NOVEDADES = [
     "Mensajes largos con todos los datos juntos",
     "Varias reservas en un mismo mensaje",
@@ -1603,6 +1639,7 @@ def main():
     app.add_handler(CommandHandler("testdespachos", cmd_testdespachos))
     app.add_handler(CommandHandler("arreglarfechas", cmd_arreglarfechas))
     app.add_handler(CommandHandler("backroads",     cmd_backroads))
+    app.add_handler(CommandHandler("backroadssinhora", cmd_backroadssinhora))
     app.add_handler(CommandHandler("borrarbackroads", cmd_borrarbackroads))
     app.add_handler(CommandHandler("testbackroads", cmd_testbackroads))
     app.add_handler(CommandHandler("testcal",   cmd_testcal))

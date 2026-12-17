@@ -103,14 +103,13 @@ def _backroads_link() -> str:
 
 
 # Si todavía no se sabe a qué hora se despacha, el evento va a esta hora y lo dice
-BACKROADS_HORA_SIN_CARGAR = '8:00'
 BACKROADS_DURACION_MIN = 30
 
 
 def _evento_backroads(s: dict) -> dict:
     """
     Un servicio de Backroads como tarea a la hora del despacho (no de día entero).
-    Sin hora cargada va a las 8:00 y el título dice "hora a confirmar".
+    La hora es solo la que se mandó por Telegram; sin hora no se arma el evento.
     """
     import sheets_service
     from datetime import timedelta as _td
@@ -123,8 +122,6 @@ def _evento_backroads(s: dict) -> dict:
     titulo = ' · '.join(p for p in (grupo, actividad) if p)
     if pax:
         titulo += f" x{pax}"
-    if not hora:
-        titulo += ' (hora a confirmar)'
     detalle = sheets_service.backroads_detalle_texto(s)
     rotulo = ('Opciones' if sheets_service.backroads_acepta(s.get('servicio')) == 'opciones'
               else 'Restricciones')
@@ -138,7 +135,7 @@ def _evento_backroads(s: dict) -> dict:
         gente = "Pax: sin cargar"
     link = _backroads_link()
     partes = [
-        f"Despacho: {hora}" if hora else "Despacho: hora sin cargar (puse las 8:00)",
+        f"Despacho: {hora}",
         f"Grupo: {grupo}",
         f"Actividad: {actividad}" if actividad else '',
         gente,
@@ -146,7 +143,7 @@ def _evento_backroads(s: dict) -> dict:
         f"{rotulo}: {detalle}" if detalle else '',
         f"\nPlanilla de Backroads: {link}" if link else '',
     ]
-    inicio = _hora_inicio({'hora': hora or BACKROADS_HORA_SIN_CARGAR}, dia)
+    inicio = _hora_inicio({'hora': hora}, dia)
     return {
         'summary': titulo,
         'description': '\n'.join(p for p in partes if p),
@@ -164,6 +161,8 @@ def guardar_backroads(s: dict, event_id: str = None) -> tuple:
     """
     if not os.environ.get('GOOGLE_CREDENTIALS_JSON') or not isinstance(s.get('fecha'), date):
         return None, None
+    if not s.get('hora_entrega'):
+        return None, None      # sin hora de entrega no va al Calendar
     cuerpo = _evento_backroads(s)
     try:
         service = _get_service()
@@ -251,36 +250,13 @@ def backroads_buscar(eventos: list, s: dict, usados: set = None):
     return candidatos[0][2]
 
 
-def backroads_a_horario(ev: dict, hora: str = None) -> bool:
-    """
-    Pasa un evento de Backroads de día entero a tarea con horario: a la hora del
-    despacho, o a las 8:00 con "(hora a confirmar)" en el título si no se sabe.
-    Deja el resto del evento como estaba.
-    """
-    from datetime import timedelta as _td
-    titulo = ev['summary']
-    descripcion = ev['description']
-    if not hora and 'hora a confirmar' not in titulo:
-        titulo += ' (hora a confirmar)'
-    if not descripcion.startswith('Despacho:'):
-        linea = f"Despacho: {hora}" if hora else "Despacho: hora sin cargar (puse las 8:00)"
-        descripcion = linea + ('\n' + descripcion if descripcion else '')
-    inicio = _hora_inicio({'hora': hora or BACKROADS_HORA_SIN_CARGAR}, ev['dia'])
-    cuerpo = {
-        'summary': titulo,
-        'description': descripcion,
-        'start': {'dateTime': inicio.isoformat(), 'date': None,
-                  'timeZone': 'America/Argentina/Buenos_Aires'},
-        'end':   {'dateTime': (inicio + _td(minutes=BACKROADS_DURACION_MIN)).isoformat(),
-                  'date': None, 'timeZone': 'America/Argentina/Buenos_Aires'},
-    }
-    try:
-        _get_service().events().patch(calendarId=CALENDAR_ID, eventId=ev['id'],
-                                      body=cuerpo).execute()
-        return True
-    except Exception as e:
-        print(f"[Calendar] No pude pasar a horario el evento de Backroads {ev['id']}: {e}")
-        return False
+def borrar_backroads(desde: date) -> int:
+    """Borra del Calendar todos los eventos de Backroads desde una fecha. Devuelve cuántos."""
+    borrados = 0
+    for ev in backroads_eventos(desde):
+        if delete_excursion(ev['id']):
+            borrados += 1
+    return borrados
 
 
 def add_nota(dia: date, texto: str, pax=None, guide=None) -> tuple:

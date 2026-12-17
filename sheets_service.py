@@ -481,6 +481,58 @@ def borrar_nota(fecha, texto: str) -> dict:
         return {'ok': False, 'error': str(e)[:200]}
 
 
+def backroads_en_despachos(desde) -> list:
+    """
+    Las filas de Backroads que hay en DESPACHOS desde una fecha:
+    [{'fila', 'fecha', 'cliente', 'actividad'}], en orden de la planilla.
+    """
+    if not disponible():
+        return []
+    desde = _como_fecha(desde)
+    service = _servicio()
+    hoja, _ = _primera_hoja(service, _id_planilla())
+    valores = _leer_todo(service, _id_planilla(), hoja)
+    filas = []
+    for b in _mapa_de_dias(valores):
+        if not b['fecha'] or not b['ultima'] or (desde and b['fecha'] < desde):
+            continue
+        for nro in range(b['primera'], b['ultima'] + 1):
+            if nro - 1 >= len(valores):
+                break
+            celdas = list(valores[nro - 1]) + [''] * 9
+            if _sin_tildes(celdas[1]).strip().startswith('backroads'):
+                filas.append({'fila': nro, 'fecha': b['fecha'],
+                              'cliente': str(celdas[1]).strip(),
+                              'actividad': str(celdas[4]).strip()})
+    return filas
+
+
+def borrar_backroads_despachos(desde) -> dict:
+    """
+    Saca de DESPACHOS todas las filas de Backroads desde una fecha.
+    Solo filas cuyo Cliente empieza con "Backroads"; las filas de fecha quedan.
+    """
+    if not disponible():
+        return {'ok': False, 'error': 'La planilla DESPACHOS no está configurada.'}
+    try:
+        filas = backroads_en_despachos(desde)
+        if not filas:
+            return {'ok': True, 'borradas': 0}
+        service = _servicio()
+        _, hoja_id = _primera_hoja(service, _id_planilla())
+        # de abajo para arriba, así los números de fila no se corren
+        pedidos = [{'deleteDimension': {'range': {
+            'sheetId': hoja_id, 'dimension': 'ROWS',
+            'startIndex': f['fila'] - 1, 'endIndex': f['fila']}}}
+            for f in sorted(filas, key=lambda f: f['fila'], reverse=True)]
+        service.spreadsheets().batchUpdate(spreadsheetId=_id_planilla(),
+                                           body={'requests': pedidos}).execute()
+        return {'ok': True, 'borradas': len(filas)}
+    except Exception as e:
+        logger.error(f"[Despachos] No pude borrar las filas de Backroads: {e}")
+        return {'ok': False, 'error': str(e)[:200]}
+
+
 def reformatear_dias() -> dict:
     """
     Deja todas las filas de fecha con el formato de la primera (la más vieja,

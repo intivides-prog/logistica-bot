@@ -1030,7 +1030,7 @@ def backroads_despacho_texto(s: dict) -> str:
 
 
 # Lo que va en Horario entrega cuando todavía no se sabe la hora
-BACKROADS_SIN_HORA = 'A coordinar'
+BACKROADS_SIN_HORA = ''   # sin hora cargada, la celda queda vacía (no "A coordinar")
 
 
 def backroads_fila_despachos(s: dict) -> list:

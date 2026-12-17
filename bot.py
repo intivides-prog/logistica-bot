@@ -6,7 +6,7 @@ import asyncio
 import re
 import logging
 import tempfile
-from datetime import date
+from datetime import date, timedelta
 
 from telegram import Update
 from telegram.ext import (
@@ -69,7 +69,8 @@ async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         "/avisos — a dónde llegan los avisos diarios\n"
         "/arreglarfechas — igualar el formato de las filas de fecha en DESPACHOS\n"
         "/sincronizarbackroads — pasar al Calendar y a DESPACHOS todo lo que ya está "
-        "cargado en la planilla de Backroads\n"
+        "cargado en la planilla de Backroads, y pasar a horario los eventos de Backroads "
+        "que quedaron de día entero\n"
         "/actualizarcalendario — poner los eventos de las próximas salidas con el formato "
         "nuevo (grupo, datos y link a la planilla)\n"
         "/version — qué versión del bot está corriendo\n\n"
@@ -1112,15 +1113,25 @@ async def _handle_borrar_nota(update: Update, nota_id: int):
                                     parse_mode='Markdown')
 
 
-async def _espejar_backroads(s: dict) -> str:
+async def _espejar_backroads(s: dict, eventos: list = None, usados: set = None) -> str:
     """
     Lleva un servicio de Backroads al Calendar y a la planilla DESPACHOS.
-    Si ya lo había puesto antes, lo actualiza en vez de duplicarlo.
+    Si ya lo había puesto antes, lo actualiza en vez de duplicarlo: busca el
+    evento por el id guardado o, si no lo tiene, por día y actividad en el Calendar.
     Devuelve las líneas para sumarle a la respuesta.
     """
     clave = db.backroads_clave(s)
-    guardado = db.get_backroads_sync(clave) or {}
+    guardado = dict(db.get_backroads_sync(clave) or {})
     lineas = []
+    if not guardado.get('calendar_event_id'):
+        try:
+            if eventos is None:
+                eventos = await asyncio.get_event_loop().run_in_executor(
+                    None, lambda: calendar_service.backroads_eventos(s['fecha']))
+            guardado['calendar_event_id'] = calendar_service.backroads_buscar(
+                eventos, s, usados)
+        except Exception as e:
+            logger.warning(f"[Backroads] No pude buscar el evento que ya había: {e}")
     # La hora del despacho: la del mensaje o la planilla, o la que ya se había cargado
     s = dict(s)
     s['hora_entrega'] = s.get('hora_entrega') or guardado.get('hora_entrega')
@@ -1153,6 +1164,8 @@ async def _espejar_backroads(s: dict) -> str:
     else:
         lineas.append(f"⚠️ En DESPACHOS no pude: {res.get('error')}")
 
+    if event_id and usados is not None:
+        usados.add(event_id)
     db.set_backroads_sync(clave, event_id, fila, s.get('hora_entrega'))
     return '\n' + '\n'.join(lineas)
 
@@ -1246,10 +1259,21 @@ async def cmd_sincronizarbackroads(update: Update, ctx: ContextTypes.DEFAULT_TYP
         f"🔄 Pasando {len(servicios)} servicios al Calendar y a DESPACHOS. "
         "Puede tardar un minuto...")
 
+    # Los eventos que ya estaban, para corregirlos en vez de poner otros al lado.
+    # Miro también los últimos 60 días, así los de día entero viejos quedan con horario.
+    revisar_desde = min(desde, date.today() - timedelta(days=60))
+    try:
+        eventos = await asyncio.get_event_loop().run_in_executor(
+            None, lambda: calendar_service.backroads_eventos(revisar_desde))
+    except Exception as e:
+        logger.warning(f"[Backroads] No pude leer los eventos del Calendar: {e}")
+        eventos = []
+    usados = set()
+
     hechos, fallados = [], []
     for s in servicios:
         try:
-            await _espejar_backroads(s)
+            await _espejar_backroads(s, eventos, usados)
             hechos.append(f"{s['fecha'].strftime('%d/%m')} · {s['grupo']} · "
                           f"{s['actividad'] or 'sin actividad'} · "
                           f"{sheets_service.backroads_despacho_texto(s)}")
@@ -1262,6 +1286,21 @@ async def cmd_sincronizarbackroads(update: Update, ctx: ContextTypes.DEFAULT_TYP
         texto += f"\n_...y {len(hechos) - 40} más._"
     if fallados:
         texto += "\n\n⚠️ No pude con:\n• " + '\n• '.join(fallados)
+
+    # Los que quedaron de día entero (días pasados, o servicios que ya no están
+    # en la planilla) pasan a tarea con horario, sin tocar DESPACHOS.
+    horas = db.backroads_horas_por_evento()
+    quedaban = [ev for ev in eventos if ev['dia_entero'] and ev['id'] not in usados]
+    pasados = 0
+    for ev in quedaban:
+        ok = await asyncio.get_event_loop().run_in_executor(
+            None, lambda ev=ev: calendar_service.backroads_a_horario(ev, horas.get(ev['id'])))
+        pasados += bool(ok)
+    if pasados:
+        texto += (f"\n\n🕗 Pasé {pasados} eventos de Backroads de día entero a tarea con horario "
+                  "(los que no tienen hora quedaron a las 8:00, con \"hora a confirmar\").")
+    if pasados < len(quedaban):
+        texto += f"\n⚠️ {len(quedaban) - pasados} no los pude pasar a horario."
     sueltas = await asyncio.get_event_loop().run_in_executor(
         None, sheets_service.backroads_sueltas)
     if sueltas:
@@ -1489,7 +1528,7 @@ async def handle_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     )
 
 
-VERSION = "v20 — 16/12/2026"
+VERSION = "v21 — 17/12/2026"
 NOVEDADES = [
     "Mensajes largos con todos los datos juntos",
     "Varias reservas en un mismo mensaje",

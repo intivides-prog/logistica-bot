@@ -270,6 +270,14 @@ def set_backroads_sync(clave: str, calendar_event_id=None, despacho_fila=None,
             (clave, calendar_event_id, despacho_fila, hora_entrega))
 
 
+def backroads_horas_por_evento() -> dict:
+    """Para cada evento de Backroads del Calendar, la hora de despacho que se cargó."""
+    with get_conn() as conn:
+        rows = conn.execute('SELECT calendar_event_id, hora_entrega FROM backroads_sync '
+                            'WHERE calendar_event_id IS NOT NULL').fetchall()
+    return {r[0]: r[1] for r in rows if r[1]}
+
+
 # ── Notas sueltas ─────────────────────────────────────────────────────────────
 
 def save_nota(datos: dict) -> int:

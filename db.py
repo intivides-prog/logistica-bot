@@ -77,6 +77,10 @@ def init_db():
                 updated_at        TEXT DEFAULT (datetime('now'))
             )
         ''')
+        try:   # la hora del despacho, que la planilla de Backroads no tiene
+            conn.execute('ALTER TABLE backroads_sync ADD COLUMN hora_entrega TEXT')
+        except Exception:
+            pass
         # Notas sueltas: no son salidas, solo cosas para acordarse ese día
         conn.execute('''
             CREATE TABLE IF NOT EXISTS notas (
@@ -252,16 +256,18 @@ def get_backroads_sync(clave: str):
     return dict(row) if row else None
 
 
-def set_backroads_sync(clave: str, calendar_event_id=None, despacho_fila=None):
+def set_backroads_sync(clave: str, calendar_event_id=None, despacho_fila=None,
+                       hora_entrega=None):
     with get_conn() as conn:
         conn.execute(
-            '''INSERT INTO backroads_sync (clave, calendar_event_id, despacho_fila)
-               VALUES (?,?,?)
+            '''INSERT INTO backroads_sync (clave, calendar_event_id, despacho_fila, hora_entrega)
+               VALUES (?,?,?,?)
                ON CONFLICT(clave) DO UPDATE SET
                  calendar_event_id = COALESCE(excluded.calendar_event_id, calendar_event_id),
                  despacho_fila     = COALESCE(excluded.despacho_fila, despacho_fila),
+                 hora_entrega      = COALESCE(excluded.hora_entrega, hora_entrega),
                  updated_at        = datetime('now')''',
-            (clave, calendar_event_id, despacho_fila))
+            (clave, calendar_event_id, despacho_fila, hora_entrega))
 
 
 # ── Notas sueltas ─────────────────────────────────────────────────────────────

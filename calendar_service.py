@@ -102,8 +102,16 @@ def _backroads_link() -> str:
     return f"https://docs.google.com/spreadsheets/d/{planilla_id}/edit" if planilla_id else ''
 
 
+# Si todavía no se sabe a qué hora se despacha, el evento va a esta hora y lo dice
+BACKROADS_HORA_SIN_CARGAR = '8:00'
+BACKROADS_DURACION_MIN = 30
+
+
 def _evento_backroads(s: dict) -> dict:
-    """Un servicio de Backroads como evento de día entero: la planilla no tiene hora."""
+    """
+    Un servicio de Backroads como tarea a la hora del despacho (no de día entero).
+    Sin hora cargada va a las 8:00 y el título dice "hora a confirmar".
+    """
     import sheets_service
     from datetime import timedelta as _td
     dia = s['fecha']
@@ -111,9 +119,12 @@ def _evento_backroads(s: dict) -> dict:
     personal = str(s.get('personal') or '').strip()
     grupo = f"Backroads {s.get('grupo') or ''}".strip()
     actividad = _backroads_actividad(s.get('actividad'))
+    hora = s.get('hora_entrega')
     titulo = ' · '.join(p for p in (grupo, actividad) if p)
     if pax:
         titulo += f" x{pax}"
+    if not hora:
+        titulo += ' (hora a confirmar)'
     detalle = sheets_service.backroads_detalle_texto(s)
     rotulo = ('Opciones' if sheets_service.backroads_acepta(s.get('servicio')) == 'opciones'
               else 'Restricciones')
@@ -127,6 +138,7 @@ def _evento_backroads(s: dict) -> dict:
         gente = "Pax: sin cargar"
     link = _backroads_link()
     partes = [
+        f"Despacho: {hora}" if hora else "Despacho: hora sin cargar (puse las 8:00)",
         f"Grupo: {grupo}",
         f"Actividad: {actividad}" if actividad else '',
         gente,
@@ -134,11 +146,13 @@ def _evento_backroads(s: dict) -> dict:
         f"{rotulo}: {detalle}" if detalle else '',
         f"\nPlanilla de Backroads: {link}" if link else '',
     ]
+    inicio = _hora_inicio({'hora': hora or BACKROADS_HORA_SIN_CARGAR}, dia)
     return {
         'summary': titulo,
         'description': '\n'.join(p for p in partes if p),
-        'start': {'date': dia.isoformat()},
-        'end':   {'date': (dia + _td(days=1)).isoformat()},
+        'start': {'dateTime': inicio.isoformat(), 'timeZone': 'America/Argentina/Buenos_Aires'},
+        'end':   {'dateTime': (inicio + _td(minutes=BACKROADS_DURACION_MIN)).isoformat(),
+                  'timeZone': 'America/Argentina/Buenos_Aires'},
         'colorId': '7',   # celeste: los servicios de Backroads
     }
 

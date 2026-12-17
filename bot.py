@@ -1121,19 +1121,27 @@ async def _espejar_backroads(s: dict) -> str:
     clave = db.backroads_clave(s)
     guardado = db.get_backroads_sync(clave) or {}
     lineas = []
+    # La hora del despacho: la del mensaje o la planilla, o la que ya se había cargado
+    s = dict(s)
+    s['hora_entrega'] = s.get('hora_entrega') or guardado.get('hora_entrega')
+
+    # Primero DESPACHOS: si la fila ya tenía una hora puesta a mano, el Calendar usa esa
+    res = await asyncio.get_event_loop().run_in_executor(
+        None, lambda: sheets_service.backroads_a_despachos(s))
+    if res.get('hora'):
+        s['hora_entrega'] = res['hora']
 
     event_id, link = await asyncio.get_event_loop().run_in_executor(
         None, lambda: calendar_service.guardar_backroads(
             s, guardado.get('calendar_event_id')))
     if event_id:
         ya_estaba = bool(guardado.get('calendar_event_id'))
-        lineas.append(f"📆 [{'Actualizado' if ya_estaba else 'Agregado'} en el Calendar]({link})"
-                      if link else "📆 Guardado en el Calendar")
+        cuando = s['hora_entrega'] or 'hora a confirmar'
+        lineas.append(f"📆 [{'Actualizado' if ya_estaba else 'Agregado'} en el Calendar]({link}), "
+                      f"{cuando}" if link else f"📆 Guardado en el Calendar, {cuando}")
     else:
         lineas.append("⚠️ No pude guardarlo en el Calendar")
 
-    res = await asyncio.get_event_loop().run_in_executor(
-        None, lambda: sheets_service.backroads_a_despachos(s))
     fila = None
     if res.get('omitida'):
         lineas.append("📄 Sin servicio, pax ni personal: no lo pasé a DESPACHOS")
@@ -1145,7 +1153,7 @@ async def _espejar_backroads(s: dict) -> str:
     else:
         lineas.append(f"⚠️ En DESPACHOS no pude: {res.get('error')}")
 
-    db.set_backroads_sync(clave, event_id, fila)
+    db.set_backroads_sync(clave, event_id, fila, s.get('hora_entrega'))
     return '\n' + '\n'.join(lineas)
 
 
@@ -1161,9 +1169,12 @@ async def _handle_backroads(update: Update, datos: dict):
             parse_mode='Markdown')
         return
     if (datos.get('pax') is None and datos.get('personal') is None
-            and not datos.get('dietas') and not datos.get('opciones')):
+            and not datos.get('dietas') and not datos.get('opciones')
+            and not datos.get('hora_entrega')):
         await update.message.reply_text(
-            "¿Qué completo? Decime los pax, el personal, las opciones o las restricciones.\n"
+            "¿Qué completo? Decime los pax, el personal, la hora de entrega, "
+            "las opciones o las restricciones.\n"
+            "• Hora: _\"Backroads 17/12 huinca, entrega 7:30\"_\n"
             "• BLT: _\"Backroads 27/11 cerro goye, 13 pax, 4 perso, 2 A, 2 B, 1 C, 5 D, 3 E\"_\n"
             "• Curanto: _\"Backroads 22/11 valle encantado, 13 pax, 4 perso, "
             "1 veggie y 3 pescetarian\"_",
@@ -1174,7 +1185,7 @@ async def _handle_backroads(update: Update, datos: dict):
         None, lambda: sheets_service.backroads_completar(
             datos['fecha'], datos.get('grupo'), datos.get('actividad'),
             datos.get('pax'), datos.get('personal'), datos.get('dietas'),
-            datos.get('servicio'), datos.get('opciones')))
+            datos.get('servicio'), datos.get('opciones'), datos.get('hora_entrega')))
 
     if not resultado.get('ok'):
         texto = f"⚠️ {resultado.get('error')}"
@@ -1190,6 +1201,8 @@ async def _handle_backroads(update: Update, datos: dict):
         partes.append(f"{datos['pax']} pax")
     if datos.get('personal') is not None:
         partes.append(f"{datos['personal']} perso")
+    if datos.get('hora_entrega'):
+        partes.append(f"entrega {datos['hora_entrega']}")
     if resultado.get('acepta') == 'dietas':
         for dieta, valor in (datos.get('dietas') or {}).items():
             partes.append(f"{valor} {dieta}")

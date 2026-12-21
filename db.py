@@ -81,6 +81,12 @@ def init_db():
             conn.execute('ALTER TABLE backroads_sync ADD COLUMN hora_entrega TEXT')
         except Exception:
             pass
+        # Pax y personal que se mandaron por Telegram (los de la planilla no cuentan)
+        for columna in ('pax', 'personal'):
+            try:
+                conn.execute(f'ALTER TABLE backroads_sync ADD COLUMN {columna} INTEGER')
+            except Exception:
+                pass
         # Notas sueltas: no son salidas, solo cosas para acordarse ese día
         conn.execute('''
             CREATE TABLE IF NOT EXISTS notas (
@@ -257,17 +263,20 @@ def get_backroads_sync(clave: str):
 
 
 def set_backroads_sync(clave: str, calendar_event_id=None, despacho_fila=None,
-                       hora_entrega=None):
+                       hora_entrega=None, pax=None, personal=None):
     with get_conn() as conn:
         conn.execute(
-            '''INSERT INTO backroads_sync (clave, calendar_event_id, despacho_fila, hora_entrega)
-               VALUES (?,?,?,?)
+            '''INSERT INTO backroads_sync (clave, calendar_event_id, despacho_fila, hora_entrega,
+                                           pax, personal)
+               VALUES (?,?,?,?,?,?)
                ON CONFLICT(clave) DO UPDATE SET
                  calendar_event_id = COALESCE(excluded.calendar_event_id, calendar_event_id),
                  despacho_fila     = COALESCE(excluded.despacho_fila, despacho_fila),
                  hora_entrega      = COALESCE(excluded.hora_entrega, hora_entrega),
+                 pax               = COALESCE(excluded.pax, pax),
+                 personal          = COALESCE(excluded.personal, personal),
                  updated_at        = datetime('now')''',
-            (clave, calendar_event_id, despacho_fila, hora_entrega))
+            (clave, calendar_event_id, despacho_fila, hora_entrega, pax, personal))
 
 
 def olvidar_eventos_backroads(event_ids: list) -> None:

@@ -1202,6 +1202,10 @@ def parse_bl_personal(text: str, today: date | None = None) -> dict | None:
     mq = re.search(_COMILLAS, text)
     nombre = ' '.join(mq.group(1).split()) if mq else None
     sin_nombre = re.sub(_COMILLAS, ' ', text)
+    # Un servicio de Backroads o una salida que también lleva box lunch de personal
+    # no es un despacho suelto: lo leen los suyos, con su grupo y su actividad
+    if 'backroads' in t or mentions_activity(sin_nombre):
+        return None
 
     # Destino: los dos, salvo que nombre solo uno ("al calendar", "a despachos").
     # "despacho 2 bl personal" es el pedido, no el destino.

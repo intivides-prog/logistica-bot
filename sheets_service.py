@@ -413,26 +413,40 @@ def agregar_nota(fecha, texto: str, pax=None, guide=None, hora_entrega=None) -> 
     ])
 
 
-def bl_personal_actividad(nombre: str = None) -> str:
-    """Lo que se lee en la columna Actividad: el nombre que pusieron o 'BOX LUNCH PERSONAL'."""
-    return (nombre or 'Box lunch personal').strip().upper()
+def bl_personal_actividad(nombre: str = None, pax=None) -> str:
+    """
+    Lo que se lee en la columna Actividad: el nombre que pusieron, o 'BOX LUNCH
+    PERSONAL' ('BOX LUNCH' si también van los del servicio).
+    """
+    return (nombre or ('Box lunch' if pax else 'Box lunch personal')).strip().upper()
+
+
+def bl_despacho_texto(cantidad, pax=None) -> str:
+    """Detalles de un despacho de box lunch suelto: '3 BL perso' o '20 BL + 3 BL perso'."""
+    cant = str(cantidad or '').strip()
+    perso = f"{cant} BL perso" if cant else 'BL perso'
+    return f"{pax} BL + {perso}" if pax else perso
 
 
 def agregar_bl_personal(fecha, cantidad, nombre: str = None, guide=None,
-                        hora_entrega=None) -> dict:
+                        hora_entrega=None, pax=None) -> dict:
     """
-    Un despacho de box lunch solo para el personal, sin salida detrás:
-    Cantidad "3 perso" y Detalles "3 BL perso", como el personal de las salidas.
+    Un despacho de box lunch sin salida detrás: Cantidad "3 perso" y Detalles
+    "3 BL perso", como el personal de las salidas. Si también van los del servicio,
+    Cantidad "20 + 3 perso" y Detalles "20 BL + 3 BL perso".
     Se borra igual que una nota, por el texto de la columna Actividad.
     """
     cant = str(cantidad or '').strip()
+    cantidad_txt = f"{cant} perso" if cant else ''
+    if pax:
+        cantidad_txt = f"{pax} + {cantidad_txt}" if cantidad_txt else str(pax)
     return escribir_en_dia(fecha, [
         hora_entrega or '',
         '',                                  # Cliente
-        f"{cant} perso" if cant else '',
+        cantidad_txt,
         '',                                  # Hotel
-        bl_personal_actividad(nombre),       # Actividad
-        f"{cant} BL perso" if cant else 'BL perso',
+        bl_personal_actividad(nombre, pax),  # Actividad
+        bl_despacho_texto(cant, pax),
         (guide or '').upper(),
         '',                                  # Transporte
         '',                                  # Observaciones
@@ -533,6 +547,58 @@ def borrar_filas_despachos(nros: list) -> dict:
     except Exception as e:
         logger.error(f"[Despachos] No pude borrar las filas: {e}")
         return {'ok': False, 'error': str(e)[:200]}
+
+
+def filas_del_dia(fecha) -> tuple:
+    """
+    Las filas cargadas en el bloque de un día de DESPACHOS (sin la fila de la fecha).
+    Devuelve (filas, valores, bloques), con filas = [{'fila', 'celdas'}] y las
+    celdas como texto, nueve por fila. Sin ese día, filas vacío.
+    """
+    if not disponible():
+        return [], [], []
+    fecha = _como_fecha(fecha)
+    service = _servicio()
+    hoja, _ = _primera_hoja(service, _id_planilla())
+    valores = _leer_todo(service, _id_planilla(), hoja)
+    bloques = _mapa_de_dias(valores)
+    bloque = next((b for b in bloques if b['fecha'] == fecha), None)
+    filas = []
+    if bloque and bloque['ultima']:
+        for nro in range(bloque['primera'], bloque['ultima'] + 1):
+            if nro - 1 >= len(valores):
+                break
+            celdas = [str(c).strip() for c in list(valores[nro - 1]) + [''] * 9][:9]
+            if any(celdas):
+                filas.append({'fila': nro, 'celdas': celdas})
+    return filas, valores, bloques
+
+
+def borrar_filas_iguales(fecha, lista_celdas: list) -> dict:
+    """
+    Borra del día las filas que tienen exactamente esas celdas. Las vuelve a buscar
+    en el momento, así no importa si alguien insertó o borró filas entre que se
+    mostró la lista y se confirmó. Lo que ya no está igual, no se toca.
+    Devuelve {'ok', 'borradas', 'faltaron', 'error'}.
+    """
+    from collections import Counter
+    try:
+        filas, _, _ = filas_del_dia(fecha)
+    except Exception as e:
+        logger.error(f"[Despachos] No pude leer el día para borrar: {e}")
+        return {'ok': False, 'error': str(e)[:200], 'borradas': 0, 'faltaron': len(lista_celdas)}
+    faltan = Counter(tuple(c) for c in lista_celdas)
+    nros = []
+    for f in filas:
+        clave = tuple(f['celdas'])
+        if faltan.get(clave):
+            faltan[clave] -= 1
+            nros.append(f['fila'])
+    res = borrar_filas_despachos(nros)
+    res['faltaron'] = sum(faltan.values())
+    if not res.get('ok'):
+        res['borradas'] = 0
+    return res
 
 
 def reformatear_dias() -> dict:
@@ -1061,6 +1127,7 @@ def backroads_despacho_texto(s: dict) -> str:
       BLT              → 12 BLT + 4 perso
       EEPP + Curanto   → 13 EEPP + CURANTO + 4 perso
       Personal         → 3 BL perso   (solo el personal lleva box lunch)
+      Personal con pax → 20 BLT + 3 perso   (si por Telegram mandaron los del servicio)
       Choferes         → 2 choferes   (sin comida)
       sin servicio     → 12 + 4 perso
     """
@@ -1072,6 +1139,10 @@ def backroads_despacho_texto(s: dict) -> str:
     if clave.startswith('chofer'):
         return f"{personal} choferes" if personal else 'Choferes'
     if clave == 'personal':
+        # En la planilla de Kawen es un día con box lunch solo para el personal, pero
+        # si por Telegram mandaron también los del servicio, esos van primero.
+        if pax:
+            return f"{pax} BLT + {personal} perso" if personal else f"{pax} BLT"
         return f"{personal} BL perso" if personal else 'BL perso'
 
     servicio = servicio.upper()

@@ -6,7 +6,7 @@ import asyncio
 import re
 import logging
 import tempfile
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 from telegram import Update
 from telegram.ext import (
@@ -24,6 +24,7 @@ import drive_service
 import ai_parser
 import planillas
 import sheets_service
+import borrado
 
 logging.basicConfig(
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
@@ -40,6 +41,9 @@ PENDING_BATCH = {}
 # Última salida que tocó cada persona: los datos sueltos que mande después van ahí
 LAST_EXCURSION = {}
 PENDING_PLANILLAS: dict = {}
+# Borrados que esperan "confirmar": (chat_id, user_id) -> lo que se mostró
+PENDING_BORRADO: dict = {}
+BORRADO_VENCE_MIN = 15
 
 
 # ── Handlers ──────────────────────────────────────────────────────────────────
@@ -60,7 +64,11 @@ async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         'sin planilla. Para sacarla: _"borrá la nota 3"_.\n'
         '• _"despacho 3 box lunch de personal el 20/12 entrega 7hs"_ — box lunch solo del '
         'personal: va a DESPACHOS y al Calendar, sin planilla. Si querés un nombre, '
-        'ponelo entre comillas.\n\n'
+        'ponelo entre comillas. Si también van los del servicio: '
+        '_"despacho 20 box lunch y 3 de personal el 23/12"_.\n'
+        '• _"borrar el kayak del 23/12"_, _"borrar el día 23/12"_ o '
+        '_"borrar el box lunch de personal del 20/12"_ — te muestro qué borraría de DESPACHOS '
+        'y del Calendar, y lo borro solo si me contestás _confirmar_.\n\n'
         "Comandos disponibles:\n"
         "/proximas — ver próximas excursiones\n"
         "/gastro — gastronomía de mañana (o /gastro 25/12)\n"
@@ -73,6 +81,8 @@ async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         "hora de entrega\n"
         "/borrarbackroads — ver y sacar de DESPACHOS y del Calendar solo lo que cargó la "
         "sincronización de Backroads del 17/12; borra solo con /borrarbackroads confirmar\n"
+        "/borrar — lo mismo que _borrar…_: /borrar kayak 23/12, /borrar día 23/12, "
+        "/borrar confirmar\n"
         "/actualizarcalendario — poner los eventos de las próximas salidas con el formato "
         "nuevo (grupo, datos y link a la planilla)\n"
         "/version — qué versión del bot está corriendo\n\n"
@@ -1047,7 +1057,7 @@ async def _handle_bl_personal(update: Update, bl: dict):
         return
 
     fecha = bl['fecha']
-    actividad = sheets_service.bl_personal_actividad(bl.get('nombre'))
+    actividad = sheets_service.bl_personal_actividad(bl.get('nombre'), bl.get('pax'))
     lineas, event_id, fila = [], None, None
 
     if bl['destino'] in ('calendar', 'ambos'):
@@ -1055,7 +1065,7 @@ async def _handle_bl_personal(update: Update, bl: dict):
             event_id, link = await asyncio.get_event_loop().run_in_executor(
                 None, lambda: calendar_service.add_bl_personal(
                     fecha, bl['cantidad'], bl.get('nombre'), bl.get('guide'),
-                    bl.get('hora_entrega')))
+                    bl.get('hora_entrega'), bl.get('pax')))
         except Exception as e:
             logger.error(f"[Calendar] Error con el box lunch de personal: {e}")
             event_id, link = None, None
@@ -1066,7 +1076,7 @@ async def _handle_bl_personal(update: Update, bl: dict):
         res = await asyncio.get_event_loop().run_in_executor(
             None, lambda: sheets_service.agregar_bl_personal(
                 fecha, bl['cantidad'], bl.get('nombre'), bl.get('guide'),
-                bl.get('hora_entrega')))
+                bl.get('hora_entrega'), bl.get('pax')))
         if res.get('ok'):
             fila = res['fila']
             lineas.append(f"📄 En DESPACHOS, fila {fila}" +
@@ -1079,13 +1089,14 @@ async def _handle_bl_personal(update: Update, bl: dict):
                             'hora_entrega': bl.get('hora_entrega'),
                             'calendar_event_id': event_id, 'despacho_fila': fila})
 
-    detalle = f"{bl['cantidad']} BL perso"
+    detalle = sheets_service.bl_despacho_texto(bl['cantidad'], bl.get('pax'))
     if bl.get('hora_entrega'):
         detalle += f" · entrega {bl['hora_entrega']}"
     if bl.get('guide'):
         detalle += f" · guía {bl['guide']}"
     await update.message.reply_text(
-        f"✅ Box lunch de personal para el *{fecha.strftime('%d/%m/%Y')}*:\n"
+        f"✅ Box lunch {'del servicio y ' if bl.get('pax') else ''}de personal para el "
+        f"*{fecha.strftime('%d/%m/%Y')}*:\n"
         f"🥪 {actividad} · {detalle}\n" + '\n'.join(lineas) +
         f"\n\n_Sin planilla. Para sacarlo: \"borrá la nota {nota_id}\"._",
         parse_mode='Markdown', disable_web_page_preview=True)
@@ -1251,6 +1262,214 @@ async def cmd_backroads(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         texto or f"No hay servicios de Backroads {_como_se_dice(fecha)}.", parse_mode='Markdown')
 
 
+# ── Borrar un servicio, un día o un box lunch ─────────────────────────────────
+
+def _armar_borrado(pedido: dict) -> dict:
+    """
+    Lee DESPACHOS y el Calendar del día y arma la lista de lo que se borraría:
+    las filas, sus eventos y lo que el bot tiene guardado de cada una
+    (salidas, notas y servicios de Backroads), para olvidarlo también.
+    """
+    fecha = pedido['fecha']
+    filas, valores, bloques = sheets_service.filas_del_dia(fecha)
+    try:
+        eventos = calendar_service.eventos_del_dia(fecha)
+        cal_error = None
+    except Exception as e:
+        logger.error(f"[Borrar] No pude leer el Calendar: {e}")
+        eventos, cal_error = [], str(e)[:200]
+
+    # Qué tiene guardado el bot de cada fila
+    ligados, salidas, notas, backroads = {}, {}, {}, {}
+    for exc in db.get_excursions_for_date(fecha):
+        try:
+            nro = sheets_service._buscar_fila(valores, bloques, fecha, exc)
+        except Exception:
+            nro = None
+        if nro:
+            salidas.setdefault(nro, []).append(exc['id'])
+            if exc.get('calendar_event_id'):
+                ligados.setdefault(nro, []).append(exc['calendar_event_id'])
+    notas_sin_fila = []
+    for nota in db.get_notas_for_date(fecha):
+        texto = msg_parser._sin_tildes(nota.get('texto') or '').strip()
+        fila = next((f for f in filas if msg_parser._sin_tildes(f['celdas'][4]).strip() == texto
+                     and f['fila'] not in notas), None)
+        if fila:
+            notas.setdefault(fila['fila'], []).append(nota['id'])
+            if nota.get('calendar_event_id'):
+                ligados.setdefault(fila['fila'], []).append(nota['calendar_event_id'])
+        else:
+            notas_sin_fila.append(nota)
+    for sync in db.backroads_sync_del_dia(fecha):
+        _, grupo, actividad, _ = (sync['clave'].split('|') + ['', '', '', ''])[:4]
+        cliente = sheets_service.backroads_cliente({'grupo': grupo})
+        act = sheets_service.backroads_actividad_despachos(actividad)
+        fila = next((f for f in filas if f['celdas'][1] == cliente and f['celdas'][4] == act), None)
+        if fila:
+            backroads.setdefault(fila['fila'], []).append(sync['clave'])
+            if sync.get('calendar_event_id'):
+                ligados.setdefault(fila['fila'], []).append(sync['calendar_event_id'])
+
+    elegidas = borrado.elegir_filas(filas, pedido)
+    elegidos_ev = borrado.elegir_eventos(elegidas, eventos, pedido, ligados)
+
+    # Notas o box lunch que fueron solo al Calendar (sin fila en DESPACHOS)
+    notas_solo_cal = []
+    for nota in notas_sin_fila:
+        celdas = ['', '', '', '', nota.get('texto') or '', '', '', '', '']
+        if pedido['tipo'] == 'dia' or (
+                pedido['tipo'] in ('bl', 'servicio') and borrado._coincide(celdas, pedido)
+                and (pedido['tipo'] != 'bl' or borrado.es_fila_bl(celdas))
+                and (pedido.get('palabras') or pedido.get('nombre') or pedido['tipo'] == 'bl')):
+            notas_solo_cal.append(nota['id'])
+            ev = next((e for e in eventos if e['id'] == nota.get('calendar_event_id')), None)
+            if ev and ev not in elegidos_ev:
+                elegidos_ev.append(ev)
+
+    return {
+        'pedido': pedido, 'fecha': fecha, 'todas': filas, 'filas': elegidas,
+        'eventos': elegidos_ev, 'ligados': ligados, 'todos_eventos': eventos,
+        'salidas': salidas, 'notas': notas, 'backroads': backroads,
+        'notas_solo_cal': notas_solo_cal, 'cal_error': cal_error,
+    }
+
+
+def _md(texto: str) -> str:
+    """Lo que viene de la planilla o del Calendar, sin romper el formato de Telegram."""
+    return re.sub(r'([_*`\[])', r'\\\1', str(texto or ''))
+
+
+def _texto_vista_previa(plan: dict) -> str:
+    fecha = plan['fecha'].strftime('%d/%m/%Y')
+    pedido = plan['pedido']
+    lineas = [f"🗑 Esto es lo que borraría del *{fecha}*:", '', f"*DESPACHOS* ({len(plan['filas'])}):"]
+    lineas += [_md(borrado.linea_fila(i, f['celdas']))
+               for i, f in enumerate(plan['filas'], 1)] or ['• nada']
+    lineas += ['', f"*Calendar* ({len(plan['eventos'])}):"]
+    lineas += [f"• {ev['hora'] + ' · ' if ev.get('hora') else ''}{_md(ev['summary'])}"
+               for ev in plan['eventos']] or ['• nada']
+    if plan.get('cal_error'):
+        lineas.append(f"⚠️ No pude leer el Calendar ({plan['cal_error']}): solo borraría DESPACHOS.")
+    lineas.append('')
+    if borrado.necesita_numero(pedido, plan['filas']):
+        lineas.append("Son todas las de ese día. Para borrar una sola mandá *confirmar* y el "
+                      "número, por ejemplo _confirmar 2_. Con *confirmar* solo, se van todas.")
+    elif len(plan['filas']) > 1:
+        lineas.append("Para borrar todo esto mandá *confirmar*. Para una sola, _confirmar 2_.")
+    else:
+        lineas.append("Para borrarlo mandá *confirmar*.")
+    lineas.append("Si no es esto, mandá _no_ y no toco nada. La fecha queda en DESPACHOS.")
+    return '\n'.join(lineas)
+
+
+async def _handle_borrar(update: Update, key, pedido: dict):
+    """Primero muestra qué se borraría; borra recién con "confirmar"."""
+    if not pedido.get('fecha'):
+        await update.message.reply_text(
+            "¿De qué día? Por ejemplo: _\"borrar el kayak del 23/12\"_, "
+            "_\"borrar el día 23/12\"_ o _\"borrar el box lunch de personal del 20/12\"_.",
+            parse_mode='Markdown')
+        return
+    if not sheets_service.disponible():
+        await update.message.reply_text("La planilla DESPACHOS no está configurada.")
+        return
+    try:
+        plan = await asyncio.get_event_loop().run_in_executor(None, lambda: _armar_borrado(pedido))
+    except Exception as e:
+        logger.error(f"[Borrar] No pude armar la lista: {e}")
+        await update.message.reply_text(f"⚠️ No pude leer DESPACHOS: {str(e)[:200]}")
+        return
+    if not plan['filas'] and not plan['eventos']:
+        PENDING_BORRADO.pop(key, None)
+        fecha = pedido['fecha'].strftime('%d/%m/%Y')
+        if plan['todas']:
+            opciones = '\n'.join(borrado.linea_fila(i, f['celdas'])
+                                 for i, f in enumerate(plan['todas'], 1))
+            await update.message.reply_text(
+                f"No encontré eso el {fecha}. Lo que hay ese día:\n{opciones}\n\n"
+                "Pedímelo con alguna palabra de la fila, por ejemplo el cliente o la actividad.")
+        else:
+            await update.message.reply_text(f"El {fecha} no tiene nada cargado en DESPACHOS "
+                                            "ni eventos del Calendar para borrar.")
+        return
+    plan['vence'] = datetime.now() + timedelta(minutes=BORRADO_VENCE_MIN)
+    PENDING_BORRADO[key] = plan
+    texto = _texto_vista_previa(plan)
+    for i in range(0, len(texto), 4000):
+        await update.message.reply_text(texto[i:i + 4000], parse_mode='Markdown')
+
+
+async def _confirmar_borrado(update: Update, key, texto: str):
+    plan = PENDING_BORRADO.pop(key, None)
+    if not plan or plan['vence'] < datetime.now():
+        await update.message.reply_text(
+            "No tengo ningún borrado esperando (o pasaron más de "
+            f"{BORRADO_VENCE_MIN} minutos). Pedímelo de nuevo y te muestro qué borraría.")
+        return
+    filas, eventos = plan['filas'], plan['eventos']
+    nums = borrado.numeros_elegidos(texto, len(filas))
+    if nums is not None:
+        if not nums:
+            PENDING_BORRADO[key] = plan
+            await update.message.reply_text(
+                f"Ese número no está en la lista (van del 1 al {len(filas)}).")
+            return
+        filas = [filas[n - 1] for n in nums]
+        eventos = borrado.elegir_eventos(filas, plan['todos_eventos'],
+                                         {**plan['pedido'], 'tipo': 'servicio'}, plan['ligados'])
+
+    loop = asyncio.get_event_loop()
+    res = await loop.run_in_executor(
+        None, lambda: sheets_service.borrar_filas_iguales(plan['fecha'], [f['celdas'] for f in filas]))
+    borrados = await loop.run_in_executor(
+        None, lambda: calendar_service.borrar_eventos([ev['id'] for ev in eventos]))
+
+    # Que el bot también lo olvide, así no vuelve a aparecer en avisos ni resúmenes
+    nros = {f['fila'] for f in filas}
+    for nro in nros:
+        for exc_id in plan['salidas'].get(nro, []):
+            db.cancel_excursion(exc_id)
+        for nota_id in plan['notas'].get(nro, []):
+            db.delete_nota(nota_id)
+    if nums is None:
+        for nota_id in plan['notas_solo_cal']:
+            db.delete_nota(nota_id)
+    db.olvidar_backroads([c for nro in nros for c in plan['backroads'].get(nro, [])])
+    db.olvidar_eventos_backroads(borrados)
+
+    lineas = [f"🗑 Listo, del {plan['fecha'].strftime('%d/%m/%Y')}:"]
+    if res.get('ok'):
+        lineas.append(f"📄 DESPACHOS: saqué {res['borradas']} fila{'s' if res['borradas'] != 1 else ''}.")
+        if res.get('faltaron'):
+            lineas.append(f"⚠️ {res['faltaron']} ya no estaba igual en la planilla y no la toqué.")
+    else:
+        lineas.append(f"⚠️ En DESPACHOS no pude: {res.get('error')}")
+    lineas.append(f"📆 Calendar: borré {len(borrados)} de {len(eventos)} evento"
+                  f"{'s' if len(eventos) != 1 else ''}.")
+    if len(borrados) < len(eventos):
+        lineas.append("⚠️ Los que faltan revisalos a mano en el Calendar.")
+    await update.message.reply_text('\n'.join(lineas))
+
+
+async def cmd_borrar(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    """/borrar 23/12 kayak · /borrar día 23/12 · /borrar confirmar"""
+    key = (update.effective_chat.id, update.effective_user.id if update.effective_user else 0)
+    resto = ' '.join(ctx.args or [])
+    if re.match(r'^\s*confirm\w*', resto, re.IGNORECASE):
+        await _confirmar_borrado(update, key, resto)
+        return
+    pedido = borrado.parse_borrar('borrar ' + resto)
+    if not pedido:
+        await update.message.reply_text(
+            "Decime qué borro y de qué día, por ejemplo:\n"
+            "• _/borrar kayak 23/12_\n• _/borrar día 23/12_\n• _/borrar box lunch personal 20/12_",
+            parse_mode='Markdown')
+        return
+    await _handle_borrar(update, key, pedido)
+
+
+
 async def cmd_borrarbackroads(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     """
     Saca de DESPACHOS y del Calendar solo lo que cargó la sincronización de Backroads
@@ -1385,6 +1604,22 @@ async def handle_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         db.save_setting('chat_id', str(update.effective_chat.id))
         logger.info(f"Chat de avisos fijado automáticamente en {update.effective_chat.id}.")
 
+    # 0. Borrado que espera confirmación ──────────────────────────────────────
+    if PENDING_BORRADO.get(key):
+        if re.search(r'^(?:s[ií][,!\s]*)?confirm\w*\b[\d\s,y]*$', t):
+            db.incr_counter('reglas')
+            await _confirmar_borrado(update, key, t)
+            return
+        if re.search(r'^no$|^cancel\w*$|^nop[eo]?$|^dej[aá]\w*$|^no\s+borr\w*', t):
+            PENDING_BORRADO.pop(key, None)
+            await update.message.reply_text("Listo, no borré nada.")
+            return
+    elif re.search(r'^confirmar\b[\d\s,y]*$', t) and any(
+            k[0] == key[0] for k in PENDING_BORRADO):
+        await update.message.reply_text(
+            "Ese borrado lo pidió otra persona del grupo: la confirmación la tiene que mandar ella.")
+        return
+
     # 1. Confirmación / cancelación del borrador ───────────────────────────────
     if re.search(r'^s[ií]!*$|^dale$|^ok$|^generar?(la)?s?$|^confirm[ao]$|^anda$|^va$|^de una$|^todas?$', t):
         lote = PENDING_BATCH.get(key)
@@ -1414,6 +1649,13 @@ async def handle_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     if mb:
         db.incr_counter('reglas')
         await _handle_borrar_nota(update, int(mb.group(1)))
+        return
+
+    # Borrar un servicio, un día o un box lunch (muestra antes de borrar)
+    pedido_borrar = borrado.parse_borrar(text)
+    if pedido_borrar:
+        db.incr_counter('reglas')
+        await _handle_borrar(update, key, pedido_borrar)
         return
 
     # Box lunch solo para el personal, sin salida: antes que la nota suelta
@@ -1550,7 +1792,7 @@ async def handle_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     )
 
 
-VERSION = "v25 — 21/12/2026"
+VERSION = "v26 — 21/12/2026"
 NOVEDADES = [
     "Mensajes largos con todos los datos juntos",
     "Varias reservas en un mismo mensaje",
@@ -1565,6 +1807,8 @@ NOVEDADES = [
     "/gastro y /guias de cualquier fecha",
     "Escribe cada reserva en la planilla DESPACHOS",
     "Completa la planilla de Backroads y reconfirma el día anterior",
+    "Borrar un servicio, un día o un box lunch por Telegram, con confirmación",
+    "Lee los box lunch del servicio junto con los del personal",
 ]
 
 
@@ -1649,6 +1893,7 @@ def main():
     app.add_handler(CommandHandler("backroads",     cmd_backroads))
     app.add_handler(CommandHandler("backroadssinhora", cmd_backroadssinhora))
     app.add_handler(CommandHandler("borrarbackroads", cmd_borrarbackroads))
+    app.add_handler(CommandHandler("borrar",        cmd_borrar))
     app.add_handler(CommandHandler("testbackroads", cmd_testbackroads))
     app.add_handler(CommandHandler("testcal",   cmd_testcal))
     app.add_handler(CommandHandler("actualizarcalendario", cmd_actualizarcalendario))

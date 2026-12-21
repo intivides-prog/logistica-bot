@@ -89,6 +89,25 @@ cancelá el kayak del 20/12 guía Lark
 
 Lo borra del Calendar y lo marca **CANCELADO** en DESPACHOS.
 
+### Borrar
+
+Para que desaparezca del todo (la fila de DESPACHOS y su evento del Calendar), empezá el mensaje con *borrar* o *borrá*:
+
+```
+borrar el kayak de Julie del 23/12
+borrá el centinela de Backroads del 25/12
+borrá el día 23/12
+borrá el box lunch de personal del 20/12
+```
+
+Primero el bot te muestra exactamente qué filas y qué eventos borraría, y no toca nada. Si está bien, contestale **confirmar**. Si la lista tiene varias y querés una sola, **confirmar 2** (el número de la lista). Con **no** se cancela. La espera dura 15 minutos y la confirmación la tiene que mandar quien hizo el pedido.
+
+- *Un servicio*: busca en ese día las filas que tengan todas las palabras que pusiste (cliente, actividad, guía, hotel). Si no ponés ninguna, te muestra todas las del día para que elijas el número.
+- *Un día*: todas las filas de ese día y los eventos que puso el bot ese día. La fila de la fecha queda.
+- *Un box lunch*: los despachos de box lunch de ese día (por ejemplo *BOX LUNCH PERSONAL* o *3 BL perso*). Si le ponés el nombre entre comillas, solo ese.
+
+También sirve el comando: `/borrar kayak 23/12`, `/borrar día 23/12` y `/borrar confirmar`.
+
 ---
 
 ## 4. Cosas que no llevan planilla

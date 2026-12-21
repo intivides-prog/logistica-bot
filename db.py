@@ -289,6 +289,25 @@ def olvidar_eventos_backroads(event_ids: list) -> None:
                      f"({','.join('?' * len(ids))})", ids)
 
 
+def backroads_sync_del_dia(fecha) -> list:
+    """Los servicios de Backroads de ese día que el bot ya espejó (clave = 'fecha|grupo|actividad|servicio')."""
+    iso = fecha.isoformat() if hasattr(fecha, 'isoformat') else str(fecha)
+    with get_conn() as conn:
+        filas = conn.execute('SELECT * FROM backroads_sync WHERE clave LIKE ?',
+                             (iso + '|%',)).fetchall()
+    return [dict(f) for f in filas]
+
+
+def olvidar_backroads(claves: list) -> None:
+    """Olvida esos servicios de Backroads (se borraron de DESPACHOS y del Calendar)."""
+    claves = list(claves or [])
+    if not claves:
+        return
+    with get_conn() as conn:
+        conn.execute(f"DELETE FROM backroads_sync WHERE clave IN ({','.join('?' * len(claves))})",
+                     claves)
+
+
 # ── Notas sueltas ─────────────────────────────────────────────────────────────
 
 def save_nota(datos: dict) -> int:

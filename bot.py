@@ -1312,26 +1312,30 @@ def _armar_borrado(pedido: dict) -> dict:
                 ligados.setdefault(fila['fila'], []).append(sync['calendar_event_id'])
 
     elegidas = borrado.elegir_filas(filas, pedido)
-    elegidos_ev = borrado.elegir_eventos(elegidas, eventos, pedido, ligados)
+    items = borrado.armar_items(elegidas, eventos, pedido, ligados)
 
-    # Notas o box lunch que fueron solo al Calendar (sin fila en DESPACHOS)
-    notas_solo_cal = []
-    for nota in notas_sin_fila:
-        celdas = ['', '', '', '', nota.get('texto') or '', '', '', '', '']
-        if pedido['tipo'] == 'dia' or (
-                pedido['tipo'] in ('bl', 'servicio') and borrado._coincide(celdas, pedido)
-                and (pedido['tipo'] != 'bl' or borrado.es_fila_bl(celdas))
-                and (pedido.get('palabras') or pedido.get('nombre') or pedido['tipo'] == 'bl')):
-            notas_solo_cal.append(nota['id'])
+    # Notas o box lunch que fueron solo al Calendar (sin fila en DESPACHOS): su evento
+    notas_de_evento = {n['calendar_event_id']: n['id'] for n in notas_sin_fila
+                       if n.get('calendar_event_id')}
+    if pedido.get('destino') != 'despachos':
+        ya = {ev['id'] for it in items for ev in it['eventos']}
+        for nota in notas_sin_fila:
+            celdas = ['', '', '', '', nota.get('texto') or '', '', '', '', '']
             ev = next((e for e in eventos if e['id'] == nota.get('calendar_event_id')), None)
-            if ev and ev not in elegidos_ev:
-                elegidos_ev.append(ev)
+            if not ev or ev['id'] in ya:
+                continue
+            if pedido['tipo'] == 'dia' or (
+                    pedido['tipo'] in ('bl', 'servicio') and borrado._coincide(celdas, pedido)
+                    and (pedido['tipo'] != 'bl' or borrado.es_fila_bl(celdas))
+                    and (pedido.get('palabras') or pedido.get('nombre') or pedido['tipo'] == 'bl')):
+                items.append({'fila': None, 'eventos': [ev]})
+                ya.add(ev['id'])
 
     return {
-        'pedido': pedido, 'fecha': fecha, 'todas': filas, 'filas': elegidas,
-        'eventos': elegidos_ev, 'ligados': ligados, 'todos_eventos': eventos,
+        'pedido': pedido, 'fecha': fecha, 'todas': filas, 'items': items,
         'salidas': salidas, 'notas': notas, 'backroads': backroads,
-        'notas_solo_cal': notas_solo_cal, 'cal_error': cal_error,
+        'notas_de_evento': notas_de_evento,
+        'cal_error': cal_error,
     }
 
 
@@ -1340,22 +1344,33 @@ def _md(texto: str) -> str:
     return re.sub(r'([_*`\[])', r'\\\1', str(texto or ''))
 
 
+def _linea_evento(ev: dict) -> str:
+    return f"{ev['hora'] + ' · ' if ev.get('hora') else ''}{_md(ev['summary'])}"
+
+
 def _texto_vista_previa(plan: dict) -> str:
     fecha = plan['fecha'].strftime('%d/%m/%Y')
-    pedido = plan['pedido']
-    lineas = [f"🗑 Esto es lo que borraría del *{fecha}*:", '', f"*DESPACHOS* ({len(plan['filas'])}):"]
-    lineas += [_md(borrado.linea_fila(i, f['celdas']))
-               for i, f in enumerate(plan['filas'], 1)] or ['• nada']
-    lineas += ['', f"*Calendar* ({len(plan['eventos'])}):"]
-    lineas += [f"• {ev['hora'] + ' · ' if ev.get('hora') else ''}{_md(ev['summary'])}"
-               for ev in plan['eventos']] or ['• nada']
+    pedido, items = plan['pedido'], plan['items']
+    destino = pedido.get('destino') or 'ambos'
+    que = {'calendar': ' del Calendar (DESPACHOS no lo toco)',
+           'despachos': ' de DESPACHOS (el Calendar no lo toco)'}.get(destino, '')
+    lineas = [f"🗑 Esto es lo que borraría del *{fecha}*{que}:", '']
+    for i, it in enumerate(items, 1):
+        if it['fila']:
+            lineas.append(_md(borrado.linea_fila(i, it['fila']['celdas'])))
+            lineas += [f"    📆 {_linea_evento(ev)}" for ev in it['eventos']]
+            if destino == 'ambos' and not it['eventos']:
+                lineas.append("    📆 sin evento en el Calendar")
+        else:
+            lineas.append(f"{i}. 📆 {_linea_evento(it['eventos'][0])}"
+                          + ('' if destino == 'calendar' else ' (solo en el Calendar)'))
     if plan.get('cal_error'):
         lineas.append(f"⚠️ No pude leer el Calendar ({plan['cal_error']}): solo borraría DESPACHOS.")
     lineas.append('')
-    if borrado.necesita_numero(pedido, plan['filas']):
+    if borrado.necesita_numero(pedido, items):
         lineas.append("Son todas las de ese día. Para borrar una sola mandá *confirmar* y el "
                       "número, por ejemplo _confirmar 2_. Con *confirmar* solo, se van todas.")
-    elif len(plan['filas']) > 1:
+    elif len(items) > 1:
         lineas.append("Para borrar todo esto mandá *confirmar*. Para una sola, _confirmar 2_.")
     else:
         lineas.append("Para borrarlo mandá *confirmar*.")
@@ -1380,7 +1395,7 @@ async def _handle_borrar(update: Update, key, pedido: dict):
         logger.error(f"[Borrar] No pude armar la lista: {e}")
         await update.message.reply_text(f"⚠️ No pude leer DESPACHOS: {str(e)[:200]}")
         return
-    if not plan['filas'] and not plan['eventos']:
+    if not plan['items']:
         PENDING_BORRADO.pop(key, None)
         fecha = pedido['fecha'].strftime('%d/%m/%Y')
         if plan['todas']:
@@ -1390,8 +1405,8 @@ async def _handle_borrar(update: Update, key, pedido: dict):
                 f"No encontré eso el {fecha}. Lo que hay ese día:\n{opciones}\n\n"
                 "Pedímelo con alguna palabra de la fila, por ejemplo el cliente o la actividad.")
         else:
-            await update.message.reply_text(f"El {fecha} no tiene nada cargado en DESPACHOS "
-                                            "ni eventos del Calendar para borrar.")
+            await update.message.reply_text(f"El {fecha} no encontré nada de eso en DESPACHOS "
+                                            "ni en el Calendar.")
         return
     plan['vence'] = datetime.now() + timedelta(minutes=BORRADO_VENCE_MIN)
     PENDING_BORRADO[key] = plan
@@ -1407,21 +1422,24 @@ async def _confirmar_borrado(update: Update, key, texto: str):
             "No tengo ningún borrado esperando (o pasaron más de "
             f"{BORRADO_VENCE_MIN} minutos). Pedímelo de nuevo y te muestro qué borraría.")
         return
-    filas, eventos = plan['filas'], plan['eventos']
-    nums = borrado.numeros_elegidos(texto, len(filas))
+    items = plan['items']
+    nums = borrado.numeros_elegidos(texto, len(items))
     if nums is not None:
         if not nums:
             PENDING_BORRADO[key] = plan
             await update.message.reply_text(
-                f"Ese número no está en la lista (van del 1 al {len(filas)}).")
+                f"Ese número no está en la lista (van del 1 al {len(items)}).")
             return
-        filas = [filas[n - 1] for n in nums]
-        eventos = borrado.elegir_eventos(filas, plan['todos_eventos'],
-                                         {**plan['pedido'], 'tipo': 'servicio'}, plan['ligados'])
+        items = [items[n - 1] for n in nums]
+    filas = [it['fila'] for it in items if it['fila']]
+    eventos = [ev for it in items for ev in it['eventos']]
 
     loop = asyncio.get_event_loop()
-    res = await loop.run_in_executor(
-        None, lambda: sheets_service.borrar_filas_iguales(plan['fecha'], [f['celdas'] for f in filas]))
+    res = {'ok': True, 'borradas': 0}
+    if filas:
+        res = await loop.run_in_executor(
+            None, lambda: sheets_service.borrar_filas_iguales(plan['fecha'],
+                                                              [f['celdas'] for f in filas]))
     borrados = await loop.run_in_executor(
         None, lambda: calendar_service.borrar_eventos([ev['id'] for ev in eventos]))
 
@@ -1432,21 +1450,24 @@ async def _confirmar_borrado(update: Update, key, texto: str):
             db.cancel_excursion(exc_id)
         for nota_id in plan['notas'].get(nro, []):
             db.delete_nota(nota_id)
-    if nums is None:
-        for nota_id in plan['notas_solo_cal']:
-            db.delete_nota(nota_id)
+    for ev_id in borrados:
+        if ev_id in plan['notas_de_evento']:
+            db.delete_nota(plan['notas_de_evento'][ev_id])
     db.olvidar_backroads([c for nro in nros for c in plan['backroads'].get(nro, [])])
     db.olvidar_eventos_backroads(borrados)
 
     lineas = [f"🗑 Listo, del {plan['fecha'].strftime('%d/%m/%Y')}:"]
-    if res.get('ok'):
+    if not filas:
+        pass
+    elif res.get('ok'):
         lineas.append(f"📄 DESPACHOS: saqué {res['borradas']} fila{'s' if res['borradas'] != 1 else ''}.")
         if res.get('faltaron'):
             lineas.append(f"⚠️ {res['faltaron']} ya no estaba igual en la planilla y no la toqué.")
     else:
         lineas.append(f"⚠️ En DESPACHOS no pude: {res.get('error')}")
-    lineas.append(f"📆 Calendar: borré {len(borrados)} de {len(eventos)} evento"
-                  f"{'s' if len(eventos) != 1 else ''}.")
+    if eventos:
+        lineas.append(f"📆 Calendar: borré {len(borrados)} de {len(eventos)} evento"
+                      f"{'s' if len(eventos) != 1 else ''}.")
     if len(borrados) < len(eventos):
         lineas.append("⚠️ Los que faltan revisalos a mano en el Calendar.")
     await update.message.reply_text('\n'.join(lineas))
@@ -1792,7 +1813,7 @@ async def handle_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     )
 
 
-VERSION = "v26 — 21/12/2026"
+VERSION = "v27 — 21/12/2026"
 NOVEDADES = [
     "Mensajes largos con todos los datos juntos",
     "Varias reservas en un mismo mensaje",
@@ -1809,6 +1830,7 @@ NOVEDADES = [
     "Completa la planilla de Backroads y reconfirma el día anterior",
     "Borrar un servicio, un día o un box lunch por Telegram, con confirmación",
     "Lee los box lunch del servicio junto con los del personal",
+    "Borrar también eventos del Calendar sin fila en DESPACHOS, y solo del Calendar o solo de DESPACHOS",
 ]
 
 

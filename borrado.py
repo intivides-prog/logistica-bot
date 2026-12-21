@@ -39,7 +39,8 @@ _RELLENO = {
     'domingo', 'enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto',
     'septiembre', 'setiembre', 'octubre', 'noviembre', 'diciembre', 'con', 'sin', 'solo',
     'box', 'lunch', 'lunches', 'bl', 'blt', 'blg', 'perso', 'personal', 'pax', 'hs', 'entrega',
-    'tal', 'cosa', 'ese',
+    'tal', 'cosa', 'ese', 'uno', 'dos', 'tres', 'cuatro', 'cinco', 'seis', 'siete', 'ocho',
+    'nueve', 'diez', 'solamente',
 }
 
 _BL = r'\bbox\s*lunch\w*|\bbl[tg]?\b|\bblt?\s*perso'
@@ -88,12 +89,18 @@ def parse_borrar(text: str, today: date | None = None) -> dict | None:
     else:
         tipo = 'servicio'
 
+    # "del calendar" solo saca eventos; "de despachos" solo saca filas
+    cal = re.search(r'\b(?:calendar\w*|calendario|agenda)\b', resto)
+    desp = re.search(r'\b(?:despachos|planilla)\b', resto)
+    destino = 'calendar' if (cal and not desp) else ('despachos' if (desp and not cal) else 'ambos')
+
     # Sin fecha y sin nada que diga qué borrar, no es un pedido de borrado
     hay_objeto = bool(palabras or nombre or es_bl or
                       re.search(r'\b(?:dia|servicio|salida|excursion|despacho)', resto))
     if not fecha and not hay_objeto:
         return None
-    return {'tipo': tipo, 'fecha': fecha, 'palabras': palabras, 'nombre': nombre}
+    return {'tipo': tipo, 'fecha': fecha, 'palabras': palabras, 'nombre': nombre,
+            'destino': destino}
 
 
 # ── Elegir filas ──────────────────────────────────────────────────────────────
@@ -138,9 +145,9 @@ def elegir_filas(filas: list, pedido: dict) -> list:
     return [f for f in filas if _coincide(f['celdas'], pedido)]
 
 
-def necesita_numero(pedido: dict, elegidas: list) -> bool:
-    """Un servicio sin pistas y con varias filas: hay que decir cuál."""
-    return (pedido['tipo'] == 'servicio' and len(elegidas) > 1
+def necesita_numero(pedido: dict, items: list) -> bool:
+    """Un servicio sin pistas y con varias cosas: hay que decir cuál."""
+    return (pedido['tipo'] == 'servicio' and len(items) > 1
             and not (pedido.get('palabras') or pedido.get('nombre')))
 
 
@@ -175,26 +182,53 @@ def evento_es_de_fila(ev: dict, celdas: list) -> bool:
     return False
 
 
-def elegir_eventos(elegidas: list, eventos: list, pedido: dict, ligados: dict) -> list:
-    """
-    Los eventos del día que se van con esas filas.
-    ligados: {fila: [ids de eventos]} que el bot tiene guardados para cada fila.
-    Un día entero se lleva además todos los eventos que puso el bot ese día.
-    """
-    ids = []
-    for f in elegidas:
-        for i in ligados.get(f['fila']) or []:
-            if i not in ids:
-                ids.append(i)
-        for ev in eventos:
-            if ev['id'] not in ids and evento_es_de_fila(ev, f['celdas']):
-                ids.append(ev['id'])
-    if pedido['tipo'] == 'dia':
-        for ev in eventos:
-            if ev['id'] not in ids and ev.get('del_bot'):
-                ids.append(ev['id'])
+def eventos_de_fila(f: dict, eventos: list, ligados: dict) -> list:
+    """Los eventos de una fila: los que el bot tiene guardados y los que la nombran."""
+    ids = list(ligados.get(f['fila']) or [])
+    for ev in eventos:
+        if ev['id'] not in ids and evento_es_de_fila(ev, f['celdas']):
+            ids.append(ev['id'])
     por_id = {ev['id']: ev for ev in eventos}
     return [por_id[i] for i in ids if i in por_id]
+
+
+def evento_coincide(ev: dict, pedido: dict) -> bool:
+    """Un evento sin fila en DESPACHOS que el pedido nombra igual (por título o descripción)."""
+    texto = _sin_tildes((ev.get('summary') or '') + '\n' + (ev.get('description') or ''))
+    palabras = pedido.get('palabras') or []
+    if pedido['tipo'] == 'dia':
+        return bool(ev.get('del_bot'))
+    if pedido['tipo'] == 'bl' and not palabras and not pedido.get('nombre'):
+        return bool(re.search(r'\bbl personal\b|box lunch', texto))
+    if not palabras and not pedido.get('nombre'):
+        return False
+    if pedido.get('nombre') and _sin_tildes(pedido['nombre']) not in texto:
+        return False
+    return all(p in texto for p in palabras)
+
+
+def armar_items(elegidas: list, eventos: list, pedido: dict, ligados: dict) -> list:
+    """
+    La lista numerada que se muestra antes de borrar. Cada ítem es una fila de
+    DESPACHOS con sus eventos, o un evento suelto del Calendar (sin fila).
+    Con "del calendar" las filas no se tocan: cada evento es un ítem.
+    Con "de despachos" los eventos no se tocan.
+    """
+    destino = pedido.get('destino') or 'ambos'
+    items, usados = [], set()
+    for f in elegidas:
+        evs = eventos_de_fila(f, eventos, ligados)
+        usados.update(ev['id'] for ev in evs)
+        if destino == 'calendar':
+            items += [{'fila': None, 'eventos': [ev]} for ev in evs]
+        else:
+            items.append({'fila': f, 'eventos': evs if destino == 'ambos' else []})
+    if destino != 'despachos':
+        for ev in eventos:
+            if ev['id'] not in usados and evento_coincide(ev, pedido):
+                usados.add(ev['id'])
+                items.append({'fila': None, 'eventos': [ev]})
+    return items
 
 
 def numeros_elegidos(texto: str, cuantas: int) -> list | None:

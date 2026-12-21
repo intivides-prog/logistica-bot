@@ -106,6 +106,12 @@ Primero el bot te muestra exactamente qué filas y qué eventos borraría, y no 
 - *Un día*: todas las filas de ese día y los eventos que puso el bot ese día. La fila de la fecha queda.
 - *Un box lunch*: los despachos de box lunch de ese día (por ejemplo *BOX LUNCH PERSONAL* o *3 BL perso*). Si le ponés el nombre entre comillas, solo ese.
 
+Si decís *del calendar*, borra solo los eventos y deja DESPACHOS como está; si decís *de despachos*, al revés. También encuentra eventos del Calendar que no tienen fila en DESPACHOS:
+
+```
+eliminá del calendar los dos despachos de Backroads del 24/12
+```
+
 También sirve el comando: `/borrar kayak 23/12`, `/borrar día 23/12` y `/borrar confirmar`.
 
 ---

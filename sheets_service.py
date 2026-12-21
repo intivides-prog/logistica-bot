@@ -1124,10 +1124,10 @@ def backroads_despacho_texto(s: dict) -> str:
     """
     Lo que se despacha, para la columna Detalles, con la misma forma que el
     resto de la planilla ("12 BLT + 4 perso"):
-      BLT              → 12 BLT + 4 perso
+      BLT              → 12 BLT + 4 BL perso
       EEPP + Curanto   → 13 EEPP + CURANTO + 4 perso
       Personal         → 3 BL perso   (solo el personal lleva box lunch)
-      Personal con pax → 20 BLT + 3 perso   (si por Telegram mandaron los del servicio)
+      Personal con pax → 20 BLT + 3 BL perso   (si por Telegram mandaron los del servicio)
       Choferes         → 2 choferes   (sin comida)
       sin servicio     → 12 + 4 perso
     """
@@ -1142,7 +1142,7 @@ def backroads_despacho_texto(s: dict) -> str:
         # En la planilla de Kawen es un día con box lunch solo para el personal, pero
         # si por Telegram mandaron también los del servicio, esos van primero.
         if pax:
-            return f"{pax} BLT + {personal} perso" if personal else f"{pax} BLT"
+            return f"{pax} BLT + {personal} BL perso" if personal else f"{pax} BLT"
         return f"{personal} BL perso" if personal else 'BL perso'
 
     servicio = servicio.upper()
@@ -1150,7 +1150,9 @@ def backroads_despacho_texto(s: dict) -> str:
     servicio = re.sub(r'\s*\+\s*PERSONAL\b', '', servicio).strip()
     texto = ' '.join(p for p in (pax, servicio) if p)
     if personal:
-        texto = f"{texto} + {personal} perso" if texto else f"{personal} perso"
+        # En un día de box lunch el personal también lleva box lunch: que se lea
+        perso = f"{personal} BL perso" if clave.startswith('blt') else f"{personal} perso"
+        texto = f"{texto} + {perso}" if texto else perso
     return texto
 
 

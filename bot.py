@@ -1128,6 +1128,9 @@ async def _espejar_backroads(s: dict) -> str:
     lineas = []
     s = dict(s)
     s['hora_entrega'] = s.get('hora_entrega') or guardado.get('hora_entrega')
+    for campo in ('pax', 'personal'):
+        if s.get(campo) is None:
+            s[campo] = guardado.get(campo)
 
     res = await asyncio.get_event_loop().run_in_executor(
         None, lambda: sheets_service.backroads_a_despachos(s))
@@ -1166,7 +1169,8 @@ async def _espejar_backroads(s: dict) -> str:
     else:
         lineas.append(f"⚠️ En DESPACHOS no pude: {res.get('error')}")
 
-    db.set_backroads_sync(clave, event_id, fila, s.get('hora_entrega'))
+    db.set_backroads_sync(clave, event_id, fila, s.get('hora_entrega'),
+                          s.get('pax'), s.get('personal'))
     return '\n' + '\n'.join(lineas)
 
 
@@ -1209,7 +1213,11 @@ async def _handle_backroads(update: Update, datos: dict):
         return
 
     s = dict(resultado['servicio'])
-    s['hora_entrega'] = datos.get('hora_entrega')     # solo la hora del mensaje
+    # La hora, los pax y el personal son solo los del mensaje (o de un mensaje
+    # anterior para ese servicio): los de la planilla de Backroads no se usan.
+    s['hora_entrega'] = datos.get('hora_entrega')
+    s['pax'] = datos.get('pax')
+    s['personal'] = datos.get('personal')
     partes = []
     if datos.get('pax') is not None:
         partes.append(f"{datos['pax']} pax")
@@ -1542,7 +1550,7 @@ async def handle_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     )
 
 
-VERSION = "v24 — 17/12/2026"
+VERSION = "v25 — 21/12/2026"
 NOVEDADES = [
     "Mensajes largos con todos los datos juntos",
     "Varias reservas en un mismo mensaje",

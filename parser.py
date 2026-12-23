@@ -218,6 +218,13 @@ def parse_backroads(text: str) -> dict | None:
     if pax is None:
         m = re.search(r'\bson\s+(\d+)\b(?!\s*(?:x\s*)?(?:veg|celi|pesc|pesca|diab|alerg|intoler|sin\s|kosher|halal|menor|nin|chic|perso|bl\b|box))', t)
         pax = int(m.group(1)) if m else None
+    if pax is None:
+        # "20 box lunch", "20 BLT": los box lunch del servicio son uno por pasajero
+        pax = detect_bl_servicio(text)
+    if pax is None:
+        # "20 + 3 perso", como se lee en DESPACHOS
+        m = re.search(r'(?<![\d/:.-])\b(\d{1,3})\s*\+\s*\d+\s*(?:bl\s*)?perso', t)
+        pax = int(m.group(1)) if m else None
 
     opciones = detect_opciones_bl(t)
 
@@ -242,6 +249,8 @@ def parse_backroads(text: str) -> dict | None:
         'personal': personal,
         'dietas': dietas,
         'opciones': opciones,
+        # "entrega 7:30", "despacho a las 8", "7:30 hs"
+        'hora_entrega': detect_hora_entrega(text) or detect_hora(text),
     }
 
 
@@ -732,16 +741,41 @@ def detect_ebike(text: str) -> bool:
     return bool(re.search(r'\be-?bikes?\b|\bbicis?\s+electricas?\b', t))
 
 
+# "box lunch" o "bl" (también "blt", "blg"), en singular o plural
+_BL_PALABRA = r'(?:box\s*lunch(?:es|s)?|bl(?:t|g|trek|s)?)'
+# Lo que dice que esos box lunch son del personal: "de personal", "del perso", "para el personal"
+_DE_PERSONAL = r'\s*(?:de\s+|del\s+|para\s+(?:el\s+)?)?perso(?:nal)?\b'
+
+
 def detect_personal(text: str):
-    """Cuánta gente de la empresa va: '2 perso', '+1 personal', 'personal 2'."""
+    """
+    Cuánta gente de la empresa va: '2 perso', '+1 personal', 'personal 2',
+    '3 bl perso', '3 box lunch de personal', '3 de personal'.
+    """
     t = _sin_tildes(text)
-    m = (re.search(r'\+?\s*(\d+)\s*perso(?:nal)?\b', t)
+    m = (re.search(rf'(?<![\d/:.-])\b(\d+)\s*{_BL_PALABRA}{_DE_PERSONAL}', t)
+         or re.search(r'\+?\s*(\d+)\s*perso(?:nal)?\b', t)
+         or re.search(r'(?<![\d/:.-])\b(\d+)\s+del?\s+perso(?:nal)?\b', t)
          or re.search(r'perso(?:nal)?\s*:?\s*(\d+)\b', t)
          or re.search(r'(?:con|son)\s+(\d+)\s+de\s+la\s+empresa', t))
     if not m:
         return None
     n = int(m.group(1))
     return n if 0 <= n <= 9 else None
+
+
+def detect_bl_servicio(text: str):
+    """
+    Los box lunch del servicio, o sea de los pasajeros: '20 box lunch', '12 BLT',
+    '8 bl'. No cuenta los del personal ('3 box lunch de personal', '3 bl perso').
+    Devuelve el número o None.
+    """
+    t = _sin_tildes(text)
+    for m in re.finditer(rf'(?<![\d/:.-])\b(\d{{1,3}})\s*{_BL_PALABRA}\b', t):
+        if re.match(_DE_PERSONAL, t[m.end():]):
+            continue
+        return int(m.group(1))
+    return None
 
 
 def _infer_year(day: int, month: int, today: date):
@@ -1184,8 +1218,10 @@ def parse_bl_personal(text: str, today: date | None = None) -> dict | None:
       "despacho 2 bl personal mañana a las 8 "Refugio Frey" guía Nico"
     Va a DESPACHOS y al Calendar, salvo que el mensaje nombre solo uno de los dos.
     El nombre entre comillas es opcional: si está, es lo que se lee en la fila.
+    Si además trae los box lunch del servicio ("20 box lunch y 3 de personal"),
+    van en 'pax' para que no se pierdan.
     Devuelve {'tipo', 'cantidad', 'nombre', 'destino', 'fecha', 'hora_entrega',
-    'guide'} o None si el mensaje no es eso.
+    'guide', 'pax'} o None si el mensaje no es eso.
     """
     t = _sin_tildes(text)
     m = re.search(rf'(?:\b(\d{{1,2}})\s*)?{_BL_PERSONAL}(?:\s*x?\s*(\d{{1,2}})\b)?', t,
@@ -1213,6 +1249,8 @@ def parse_bl_personal(text: str, today: date | None = None) -> dict | None:
         'fecha': detect_date(sin_nombre, today) or (today or date.today()),
         'hora_entrega': detect_hora_entrega(sin_cantidad) or detect_hora(sin_cantidad),
         'guide': capture_name(sin_nombre, r'\bgu[ií]a\b'),
+        # "20 box lunch y 3 de personal": los del servicio también van
+        'pax': detect_bl_servicio(sin_nombre),
     }
 
 

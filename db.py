@@ -77,6 +77,16 @@ def init_db():
                 updated_at        TEXT DEFAULT (datetime('now'))
             )
         ''')
+        try:   # la hora del despacho, que la planilla de Backroads no tiene
+            conn.execute('ALTER TABLE backroads_sync ADD COLUMN hora_entrega TEXT')
+        except Exception:
+            pass
+        # Pax y personal que se mandaron por Telegram (los de la planilla no cuentan)
+        for columna in ('pax', 'personal'):
+            try:
+                conn.execute(f'ALTER TABLE backroads_sync ADD COLUMN {columna} INTEGER')
+            except Exception:
+                pass
         # Notas sueltas: no son salidas, solo cosas para acordarse ese día
         conn.execute('''
             CREATE TABLE IF NOT EXISTS notas (
@@ -252,16 +262,50 @@ def get_backroads_sync(clave: str):
     return dict(row) if row else None
 
 
-def set_backroads_sync(clave: str, calendar_event_id=None, despacho_fila=None):
+def set_backroads_sync(clave: str, calendar_event_id=None, despacho_fila=None,
+                       hora_entrega=None, pax=None, personal=None):
     with get_conn() as conn:
         conn.execute(
-            '''INSERT INTO backroads_sync (clave, calendar_event_id, despacho_fila)
-               VALUES (?,?,?)
+            '''INSERT INTO backroads_sync (clave, calendar_event_id, despacho_fila, hora_entrega,
+                                           pax, personal)
+               VALUES (?,?,?,?,?,?)
                ON CONFLICT(clave) DO UPDATE SET
                  calendar_event_id = COALESCE(excluded.calendar_event_id, calendar_event_id),
                  despacho_fila     = COALESCE(excluded.despacho_fila, despacho_fila),
+                 hora_entrega      = COALESCE(excluded.hora_entrega, hora_entrega),
+                 pax               = COALESCE(excluded.pax, pax),
+                 personal          = COALESCE(excluded.personal, personal),
                  updated_at        = datetime('now')''',
-            (clave, calendar_event_id, despacho_fila))
+            (clave, calendar_event_id, despacho_fila, hora_entrega, pax, personal))
+
+
+def olvidar_eventos_backroads(event_ids: list) -> None:
+    """Olvida los servicios de Backroads que apuntaban a esos eventos (ya borrados)."""
+    ids = list(event_ids or [])
+    if not ids:
+        return
+    with get_conn() as conn:
+        conn.execute(f"DELETE FROM backroads_sync WHERE calendar_event_id IN "
+                     f"({','.join('?' * len(ids))})", ids)
+
+
+def backroads_sync_del_dia(fecha) -> list:
+    """Los servicios de Backroads de ese día que el bot ya espejó (clave = 'fecha|grupo|actividad|servicio')."""
+    iso = fecha.isoformat() if hasattr(fecha, 'isoformat') else str(fecha)
+    with get_conn() as conn:
+        filas = conn.execute('SELECT * FROM backroads_sync WHERE clave LIKE ?',
+                             (iso + '|%',)).fetchall()
+    return [dict(f) for f in filas]
+
+
+def olvidar_backroads(claves: list) -> None:
+    """Olvida esos servicios de Backroads (se borraron de DESPACHOS y del Calendar)."""
+    claves = list(claves or [])
+    if not claves:
+        return
+    with get_conn() as conn:
+        conn.execute(f"DELETE FROM backroads_sync WHERE clave IN ({','.join('?' * len(claves))})",
+                     claves)
 
 
 # ── Notas sueltas ─────────────────────────────────────────────────────────────

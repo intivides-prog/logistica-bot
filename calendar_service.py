@@ -102,8 +102,15 @@ def _backroads_link() -> str:
     return f"https://docs.google.com/spreadsheets/d/{planilla_id}/edit" if planilla_id else ''
 
 
+# Si todavía no se sabe a qué hora se despacha, el evento va a esta hora y lo dice
+BACKROADS_DURACION_MIN = 30
+
+
 def _evento_backroads(s: dict) -> dict:
-    """Un servicio de Backroads como evento de día entero: la planilla no tiene hora."""
+    """
+    Un servicio de Backroads como tarea a la hora del despacho (no de día entero).
+    La hora es solo la que se mandó por Telegram; sin hora no se arma el evento.
+    """
     import sheets_service
     from datetime import timedelta as _td
     dia = s['fecha']
@@ -111,6 +118,7 @@ def _evento_backroads(s: dict) -> dict:
     personal = str(s.get('personal') or '').strip()
     grupo = f"Backroads {s.get('grupo') or ''}".strip()
     actividad = _backroads_actividad(s.get('actividad'))
+    hora = s.get('hora_entrega')
     titulo = ' · '.join(p for p in (grupo, actividad) if p)
     if pax:
         titulo += f" x{pax}"
@@ -127,18 +135,21 @@ def _evento_backroads(s: dict) -> dict:
         gente = "Pax: sin cargar"
     link = _backroads_link()
     partes = [
+        f"Despacho: {hora}",
         f"Grupo: {grupo}",
         f"Actividad: {actividad}" if actividad else '',
         gente,
-        f"Comida: {s.get('servicio')}" if s.get('servicio') else '',
+        f"Comida: {sheets_service.backroads_despacho_texto(s)}" if s.get('servicio') else '',
         f"{rotulo}: {detalle}" if detalle else '',
         f"\nPlanilla de Backroads: {link}" if link else '',
     ]
+    inicio = _hora_inicio({'hora': hora}, dia)
     return {
         'summary': titulo,
         'description': '\n'.join(p for p in partes if p),
-        'start': {'date': dia.isoformat()},
-        'end':   {'date': (dia + _td(days=1)).isoformat()},
+        'start': {'dateTime': inicio.isoformat(), 'timeZone': 'America/Argentina/Buenos_Aires'},
+        'end':   {'dateTime': (inicio + _td(minutes=BACKROADS_DURACION_MIN)).isoformat(),
+                  'timeZone': 'America/Argentina/Buenos_Aires'},
         'colorId': '7',   # celeste: los servicios de Backroads
     }
 
@@ -150,6 +161,8 @@ def guardar_backroads(s: dict, event_id: str = None) -> tuple:
     """
     if not os.environ.get('GOOGLE_CREDENTIALS_JSON') or not isinstance(s.get('fecha'), date):
         return None, None
+    if not s.get('hora_entrega'):
+        return None, None      # sin hora de entrega no va al Calendar
     cuerpo = _evento_backroads(s)
     try:
         service = _get_service()
@@ -165,6 +178,137 @@ def guardar_backroads(s: dict, event_id: str = None) -> tuple:
     except Exception as e:
         print(f"[Calendar] Error con el servicio de Backroads: {e}")
         return None, None
+
+
+def _sin_tildes(texto: str) -> str:
+    import unicodedata
+    texto = unicodedata.normalize('NFKD', str(texto or '').lower())
+    return ''.join(c for c in texto if not unicodedata.combining(c))
+
+
+def backroads_eventos(desde: date) -> list:
+    """
+    Los eventos de Backroads que ya están en el Calendar desde una fecha
+    (los que puso el bot: el título empieza con "Backroads").
+    Cada uno trae id, día, si es de día entero, título y descripción.
+    """
+    if not os.environ.get('GOOGLE_CREDENTIALS_JSON') or not isinstance(desde, date):
+        return []
+    service = _get_service()
+    time_min = datetime(desde.year, desde.month, desde.day).isoformat() + '-03:00'
+    eventos, token = [], None
+    while True:
+        r = service.events().list(calendarId=CALENDAR_ID, q='Backroads', timeMin=time_min,
+                                  singleEvents=True, maxResults=250,
+                                  pageToken=token).execute()
+        for ev in r.get('items', []):
+            if ev.get('status') == 'cancelled':
+                continue
+            if not (ev.get('summary') or '').startswith('Backroads'):
+                continue
+            inicio = ev.get('start') or {}
+            texto_dia = inicio.get('date') or (inicio.get('dateTime') or '')[:10]
+            try:
+                dia = date.fromisoformat(texto_dia)
+            except ValueError:
+                continue
+            eventos.append({
+                'id': ev['id'],
+                'dia': dia,
+                'dia_entero': 'date' in inicio,
+                'creado': ev.get('created') or '',
+                'summary': ev.get('summary') or '',
+                'description': ev.get('description') or '',
+            })
+        token = r.get('nextPageToken')
+        if not token:
+            return eventos
+
+
+def backroads_buscar(eventos: list, s: dict, usados: set = None):
+    """
+    El evento que ya había para un servicio de Backroads: mismo día y misma
+    actividad. Sirve cuando el bot no tiene guardado el id (o cambió el grupo
+    en la planilla), así lo corrige en vez de poner otro al lado.
+    Prefiere el que además nombra al mismo grupo. Devuelve el id o None.
+    """
+    usados = usados if usados is not None else set()
+    fecha = s.get('fecha')
+    actividades = {_sin_tildes(a) for a in (s.get('actividad'),
+                                             _backroads_actividad(s.get('actividad'))) if a}
+    grupo = _sin_tildes(s.get('grupo'))
+    candidatos = []
+    for ev in eventos:
+        if ev['id'] in usados or ev['dia'] != fecha:
+            continue
+        texto = _sin_tildes(ev['summary'] + '\n' + ev['description'])
+        if actividades and not any(a in texto for a in actividades):
+            continue
+        candidatos.append((grupo and grupo in texto, ev['dia_entero'], ev['id']))
+    if not candidatos:
+        return None
+    candidatos.sort(reverse=True)
+    return candidatos[0][2]
+
+
+def backroads_creados_entre(desde: date, creados_desde, creados_hasta) -> list:
+    """
+    Los eventos de Backroads (desde una fecha) que se crearon en esa ventana de
+    tiempo y siguen sin hora: el título todavía dice "hora a confirmar". Si alguien
+    le puso la hora por Telegram después, el título cambió y no entra.
+    """
+    from datetime import datetime as _dt
+    elegidos = []
+    for ev in backroads_eventos(desde):
+        try:
+            creado = _dt.fromisoformat(ev['creado'].replace('Z', '+00:00'))
+        except (ValueError, AttributeError):
+            continue
+        if not (creados_desde <= creado <= creados_hasta):
+            continue
+        if 'hora a confirmar' not in ev['summary'].lower():
+            continue
+        elegidos.append(ev)
+    return elegidos
+
+
+def eventos_del_dia(dia: date) -> list:
+    """
+    Los eventos del Calendar de un día: id, título, descripción, hora y si los puso
+    el bot (los crea la cuenta de servicio). Sin Calendar configurado, lista vacía.
+    """
+    if not os.environ.get('GOOGLE_CREDENTIALS_JSON') or not isinstance(dia, date):
+        return []
+    service = _get_service()
+    desde = datetime(dia.year, dia.month, dia.day).isoformat() + '-03:00'
+    hasta = (datetime(dia.year, dia.month, dia.day) + timedelta(days=1)).isoformat() + '-03:00'
+    eventos, token = [], None
+    while True:
+        r = service.events().list(calendarId=CALENDAR_ID, timeMin=desde, timeMax=hasta,
+                                  singleEvents=True, maxResults=250, pageToken=token).execute()
+        for ev in r.get('items', []):
+            if ev.get('status') == 'cancelled':
+                continue
+            inicio = ev.get('start') or {}
+            texto_dia = inicio.get('date') or (inicio.get('dateTime') or '')[:10]
+            if texto_dia != dia.isoformat():
+                continue          # empieza otro día (de varios días o de la noche anterior)
+            creador = ((ev.get('creator') or {}).get('email') or '').lower()
+            eventos.append({
+                'id': ev['id'],
+                'summary': ev.get('summary') or '',
+                'description': ev.get('description') or '',
+                'hora': (inicio.get('dateTime') or '')[11:16],
+                'del_bot': creador.endswith('gserviceaccount.com'),
+            })
+        token = r.get('nextPageToken')
+        if not token:
+            return eventos
+
+
+def borrar_eventos(ids: list) -> list:
+    """Borra esos eventos del Calendar. Devuelve los ids que pudo borrar."""
+    return [i for i in ids if delete_excursion(i)]
 
 
 def add_nota(dia: date, texto: str, pax=None, guide=None) -> tuple:
@@ -193,20 +337,27 @@ def add_nota(dia: date, texto: str, pax=None, guide=None) -> tuple:
 
 
 def add_bl_personal(dia: date, cantidad, nombre: str = None, guide=None,
-                    hora_entrega=None) -> tuple:
+                    hora_entrega=None, pax=None) -> tuple:
     """
-    Un despacho de box lunch solo para el personal. Con hora de entrega va a esa
-    hora; sin hora, de día entero. Devuelve (id del evento, link) o (None, None).
+    Un despacho de box lunch del personal (y del servicio, si vienen: pax). Con hora
+    de entrega va a esa hora; sin hora, de día entero.
+    Devuelve (id del evento, link) o (None, None).
     """
     if not os.environ.get('GOOGLE_CREDENTIALS_JSON') or not isinstance(dia, date):
         return None, None
     from datetime import timedelta as _td
     cant = f"{cantidad} " if cantidad else ''
     titulo = f"{cant}BL personal"
+    if pax:
+        titulo = f"{pax} BL + {titulo}"
     if nombre:
         titulo = f"{nombre} · {titulo}"
+    comida = (f"Comida: {cant}box lunch de personal" if cant
+              else "Comida: box lunch de personal (cantidad sin cargar)")
+    if pax:
+        comida = f"Comida: {pax} box lunch del servicio + {cant}de personal"
     partes = [
-        f"Comida: {cant}box lunch de personal" if cant else "Comida: box lunch de personal (cantidad sin cargar)",
+        comida,
         f"Entrega: {hora_entrega}" if hora_entrega else 'Entrega: sin hora',
         f"Guía: {guide}" if guide else '',
         "Sin planilla: es solo el despacho.",

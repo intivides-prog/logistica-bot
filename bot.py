@@ -396,6 +396,9 @@ async def handle_update_request(update: Update, upd: dict):
         if not new_value:
             await update.message.reply_text("No entendí el nuevo guía. Ejemplo: _\"cambia el guía de la salida del 25/6 guía Julián a Rodri\"_", parse_mode='Markdown')
             return
+        if ' - ' in (exc.get('guide') or '') and ' - ' not in new_value:
+            # cambia el guía, el ayudante sigue siendo el mismo
+            new_value = msg_parser.con_ayudante(new_value, exc['guide'].split(' - ', 1)[1])
         db.update_excursion(exc_id, 'guide', new_value)
         await update.message.reply_text(
             f"✅ Guía actualizado a *{new_value}*\n"
@@ -451,8 +454,31 @@ async def handle_update_request(update: Update, upd: dict):
             f"✅ Observaciones: *{new_value}*\n"
             f"{exc['activity']} — {fecha_str} (Guía: {exc['guide'] or '—'})",
             parse_mode='Markdown')
-        await _regenerate_planilla(update, exc_id)
+        await _regenerate_planilla()
         return
+
+    elif action == 'update_ayudante':
+        if not new_value:
+            await update.message.reply_text("No entendí el ayudante. No cambié nada.")
+            return
+        if not exc.get('guide'):
+            await update.message.reply_text("Esa salida no tiene guía todavía. Cargá primero el guía y después el ayudante.")
+            return
+        nuevo = msg_parser.con_ayudante(exc['guide'], new_value)
+        db.update_excursion(exc_id, 'guide', nuevo)
+        await update.message.reply_text(f"✅ Guía y ayudante: {nuevo}\n{exc['activity']} — {fecha_str}")
+        await _regenerate_planilla()
+
+    elif action in CAMPO_DE_ACCION:
+        campo = CAMPO_DE_ACCION[action]
+        if new_value in (None, ''):
+            await update.message.reply_text(f"No entendí el dato nuevo ({ETIQUETAS[campo]}). No cambié nada.")
+            return
+        db.update_excursion(exc_id, campo, new_value)
+        await update.message.reply_text(
+            f"✅ {ETIQUETAS[campo]}: {new_value}\n"
+            f"{exc['activity']} — {fecha_str} (Guía: {exc['guide'] or '—'})")
+        await _regenerate_planilla()
 
     elif action == 'update_hotel':
         if not new_value:
@@ -735,6 +761,10 @@ async def _cargar_sin_planilla(update: Update, parsed: dict):
 
 async def _generate_and_send(update: Update, parsed: dict, avisar: bool = True):
     """Genera la planilla y la envía. Usado tanto en creación como en confirmación."""
+    if parsed.get('ayudante') and not parsed.get('guide'):
+        # Sin guía todavía: el ayudante queda anotado para que no se pierda
+        parsed = {**parsed, 'observaciones': ' · '.join(
+            x for x in (parsed.get('observaciones'), f"ayudante {parsed['ayudante']}") if x)}
     if generator.sin_planilla(parsed.get('activity') or ''):
         await _cargar_sin_planilla(update, parsed)
         return
@@ -853,6 +883,7 @@ def _resumen_borrador(parsed: dict) -> str:
         f"{encabezado}\n"
         f"• Fecha: {fecha_str}  |  Pax: {parsed.get('pax') or '?'}\n"
         f"• Guía: {parsed.get('guide') or '(no especificado)'}"
+        + (f"\n• Ayudante: {parsed['ayudante']}" if parsed.get('ayudante') and not parsed.get('guide') else '')
     )
     if parsed.get('client'):
         resumen += f"\n• Nombre: {parsed['client']}"
@@ -936,9 +967,10 @@ def _resolve_without_date(upd: dict) -> dict:
 
 def _fill_known_guide(parsed: dict, text: str) -> dict:
     """Si no se detectó guía pero el texto nombra a uno ya conocido ("con rodri"), lo completa."""
-    if parsed.get('guide'):
+    if parsed.get('guide') or parsed.get('ayudante'):
         return parsed
     for g in db.known_guides():
+        g = g.split(' - ')[0]             # sin el ayudante de aquella salida
         first = g.split()[0]
         if len(first) >= 3 and re.search(rf'\b{re.escape(first.lower())}\b', text.lower()):
             return {**parsed, 'guide': g}
@@ -956,9 +988,37 @@ ETIQUETAS = {
 }
 
 
+# Modificaciones que solo cambian un dato de la salida
+CAMPO_DE_ACCION = {
+    'update_personal': 'personal', 'update_driver': 'driver', 'update_agency': 'agency',
+    'update_client': 'client', 'update_wetsuit': 'wetsuit',
+}
+
+
+def _nombra_otra_salida(text: str) -> bool:
+    """"cambiá el horario de Julián a las 10" habla de esa salida, no de la última cargada."""
+    upd = msg_parser.parse_update(text)
+    if not upd or upd['action'] not in ('update_hora', 'update_personal', 'update_driver'):
+        return False
+    if upd['action'] == 'update_driver' and not re.search(
+            msg_parser.VERBOS_MODIFICACION, msg_parser._sin_tildes(text)):
+        return False
+    return bool(upd.get('date') or (upd['action'] == 'update_hora' and upd.get('identifier')))
+
+
 async def _aplicar_campos(update: Update, exc_id: int, exc: dict, campos: dict):
     """Completa varios datos de una salida ya cargada y reenvía la planilla."""
     aplicados = []
+    campos = dict(campos)
+    ayudante = campos.pop('ayudante', None)
+    if ayudante:
+        guia = campos.get('guide') or exc.get('guide')
+        if guia:
+            campos['guide'] = msg_parser.con_ayudante(guia, ayudante)
+        else:
+            campos['observaciones'] = ' · '.join(
+                x for x in (campos.get('observaciones') or exc.get('observaciones'),
+                            f"ayudante {ayudante}") if x)
     for campo, valor in campos.items():
         db.update_excursion(exc_id, campo, valor)
         aplicados.append(f"{ETIQUETAS.get(campo, campo)}: {valor}")
@@ -1395,7 +1455,7 @@ async def handle_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 
     # Datos sueltos que completan la última salida cargada
     #    ("Nombre: oram david / Agencia: aliwen / Hotel: peninsula petit")
-    if not msg_parser.mentions_activity(text):
+    if not msg_parser.mentions_activity(text) and not _nombra_otra_salida(text):
         sueltos = msg_parser.campos_sueltos(text)
         if sueltos and LAST_EXCURSION.get(key):
             exc_id = LAST_EXCURSION[key]
@@ -1476,7 +1536,7 @@ async def handle_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     )
 
 
-VERSION = "v20 — 16/12/2026"
+VERSION = "v21 — 23/12/2026"
 NOVEDADES = [
     "Mensajes largos con todos los datos juntos",
     "Varias reservas en un mismo mensaje",
@@ -1491,6 +1551,9 @@ NOVEDADES = [
     "/gastro y /guias de cualquier fecha",
     "Escribe cada reserva en la planilla DESPACHOS",
     "Completa la planilla de Backroads y reconfirma el día anterior",
+    "Cambios de horario, personal y transporte en salidas ya cargadas",
+    "La hora de retiro también va a DESPACHOS",
+    "Ayudante, junto al guía",
 ]
 
 

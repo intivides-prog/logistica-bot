@@ -180,7 +180,8 @@ def armar_fila(exc: dict) -> list:
     observaciones = _observaciones(exc)
 
     return [
-        exc.get('hora_entrega') or '',
+        # Si no se dictó una entrega aparte, vale la hora de retiro
+        exc.get('hora_entrega') or exc.get('hora') or '',
         exc.get('client') or exc.get('agency') or '',
         cantidad,
         exc.get('hotel') or '',

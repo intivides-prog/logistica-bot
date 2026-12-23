@@ -62,6 +62,7 @@ Si querés tocar una antes de confirmar, nombrala por su número:
 ```
 en la 2 el guía es Fede
 a la 3 agregale hotel Llao Llao y agencia Say Hueque
+en la 3 ayudante Rodrigo García
 ```
 
 ---
@@ -73,6 +74,9 @@ Decíselo y listo. Actualiza la planilla, DESPACHOS y el Calendar de una sola ve
 ```
 agencia Say Hueque y transporte Carlin GHO
 cambiá el horario del kayak de Julián a las 10
+son 1 perso, Valle Encantado Pollo del 24/12 guía Gabriela
+agregá ayudante Rodrigo García al kayak del 24/12 guía Julián
+cambiá el transporte del kayak del 24/12 guía Julián a SP Kawen 01 y Galooper / Inti
 el de Rodri pasalo para el sábado
 son 6 pax ahora, mtb del 20/12 guía Rodri
 poné 4 vinos en el tronador de Rodri

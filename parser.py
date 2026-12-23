@@ -877,7 +877,7 @@ def detect_extras(text: str) -> list:
 STOP_NOMBRE = {
     'hotel', 'pax', 'personas', 'persona', 'pasajeros', 'pasajero', 'hay', 'con', 'para',
     'el', 'la', 'los', 'las', 'de', 'del', 'en', 'al', 'a', 'y', 'o', 'x', 'hs', 'horas',
-    'reserva', 'guia', 'agencia', 'operador', 'conductor', 'chofer', 'movil', 'vehiculo',
+    'reserva', 'guia', 'ayudante', 'agencia', 'operador', 'conductor', 'chofer', 'movil', 'vehiculo',
     'transporte', 'camioneta', 'combi', 'alojados', 'alojado', 'alojan', 'hospedados',
     'auto', 'talle', 'talles', 'botitas', 'botita', 'neoprene', 'neopren', 'nombre',
     'restricciones', 'restriccion', 'sin', 'mas', 'son', 'uno', 'una', 'un', 'dos', 'tres',
@@ -910,17 +910,34 @@ UNIDADES_TRAS_NUMERO = {'pax', 'paxs', 'perso', 'persos', 'persona', 'personas',
                         'celiacos', 'veggie', 'talle', 'talles'}
 
 
+def con_ayudante(guia: str, ayudante: str) -> str:
+    """'Julián Donatelli' + 'Rodrigo García' → 'Julián Donatelli - Rodrigo García'."""
+    return f"{guia.split(' - ')[0]} - {ayudante}"
+
+
+def detect_ayudante(text: str):
+    return capture_name(text, r'\bayudante\b', max_words=3)
+
+
 def _es_union(w: str) -> bool:
     return _sin_tildes(w) in CONECTORES_NOMBRE or w in GUIONES_NOMBRE
 
 
-def capture_name(text: str, prefix: str, max_words: int = 2):
+def capture_name(text: str, prefix: str, max_words: int = 2, por_tramos: bool = False):
     """
     Busca `prefix` (regex) y devuelve hasta `max_words` palabras siguientes,
     cortando en la primera palabra de STOP_NOMBRE o en algo que no sea una palabra.
+
+    Con `por_tramos`, el límite vale para cada parte unida por "y", "/" o un guión:
+    "SP Kawen 01 y Galooper / Inti" entra completo.
     """
     # Puede haber varios: "el nombre de la agencia es X y el pax es Y".
     # Se prueba cada aparición y gana la primera que deje un nombre usable.
+    def une(w):
+        return _es_union(w) or (por_tramos and w == '/')
+
+    if por_tramos:                        # "Galooper/Inti" → "Galooper / Inti" (no toca fechas)
+        text = re.sub(r'(?<=[^\W_])\s*/\s*(?=[^\W\d_])', ' / ', text)
     for m in re.finditer(prefix, text, re.IGNORECASE):
         resto = text[m.end():]
         resto = re.sub(r'^\s*(?::|es|son|va\s+a\s+ser|ser[aá])?\s*', '', resto, flags=re.IGNORECASE)
@@ -938,16 +955,31 @@ def capture_name(text: str, prefix: str, max_words: int = 2):
             # "Nido del Cóndor", "Juan de la Cruz", "Lark - Melanie Gardner": las
             # palabritas de unión y los guiones no cortan el nombre si después viene
             # algo de verdad. Sí cortan cuando no hay nada más ("guía del").
-            if _es_union(w):
+            # "hotel El Casco": el artículo abre el nombre si después viene algo de verdad
+            if (not palabras and limpia in ('el', 'la', 'los', 'las') and not corta_aca
+                    and 'hotel' in m.group(0).lower() and i + 1 < len(tokens)):
+                sigue = tokens[i + 1].strip('.,;:()[]')
+                if (re.fullmatch(_PALABRA, sigue) and not _es_union(sigue)
+                        and _sin_tildes(sigue) not in STOP_NOMBRE):
+                    palabras.append(w)
+                    i += 1
+                    continue
+
+            if une(w):
                 j = i
-                while j < len(tokens) and _es_union(tokens[j].strip('.,;:()[]')):
+                while j < len(tokens) and une(tokens[j].strip('.,;:()[]')):
                     j += 1
                 sigue = tokens[j].strip('.,;:()[]') if j < len(tokens) else ''
                 sirve = bool(re.fullmatch(_PALABRA, sigue) or _CODIGO_NOMBRE.fullmatch(sigue))
                 if (not palabras or not sigue or not sirve
                         or _sin_tildes(sigue) in STOP_NOMBRE or corta_aca):
                     break
-                palabras.extend(tokens[k].strip('.,;:()[]') for k in range(i, j))
+                union = [tokens[k].strip('.,;:()[]') for k in range(i, j)]
+                if por_tramos and any(u.lower() == 'y' or u == '/' or u in GUIONES_NOMBRE for u in union):
+                    reales = 0            # empieza otro tramo: se vuelve a contar
+                elif reales >= max_words:
+                    break
+                palabras.extend(union)
                 i = j
                 continue
 
@@ -963,14 +995,14 @@ def capture_name(text: str, prefix: str, max_words: int = 2):
                     break
                 continue
 
-            if not es_palabra or limpia in STOP_NOMBRE:
+            if not es_palabra or limpia in STOP_NOMBRE or reales >= max_words:
                 break
             palabras.append(w)
             reales += 1
             i += 1
-            if reales >= max_words or corta_aca:
+            if (reales >= max_words and not por_tramos) or corta_aca:
                 break                    # "peninsula petit." termina ahí
-        while palabras and _es_union(palabras[-1]):
+        while palabras and une(palabras[-1]):
             palabras.pop()               # nunca terminar en "de", "del" o un guión
         if palabras:
             # 'lark' → 'Lark', pero 'GFT' queda como está. Las palabritas de unión
@@ -1035,15 +1067,13 @@ def detect_driver(text: str):
         return ' '.join(m.group(1).split()).upper() if m else None
 
     # El nombre del que maneja y, si lo dicen aparte, el código del móvil
-    val = capture_name(text, r'\b(?:conductor|chofer|transporte|camioneta|combi)\b', max_words=3)
+    val = capture_name(text, r'\b(?:conductor|chofer|transporte|camioneta|combi)\b', max_words=3,
+                       por_tramos=True)
     movil = _codigo(re.search(
         r'\b(?:m[oó]vil|movil|veh[ií]culo|vehiculo)\b\s*(?::|es\s+)?\s*([a-zA-Z]{0,3}\s?\d{1,2})\b',
         text, re.IGNORECASE))
     if val:
-        # El número también puede ir pegado: "Julio Picabea H1", "SP Kawen 01"
-        if not movil:
-            movil = _codigo(re.search(rf'{re.escape(val)}\s+([a-zA-Z]{{0,3}}\s?\d{{1,2}})\b',
-                                      text, re.IGNORECASE))
+        # El número pegado ("Julio Picabea H1", "SP Kawen 01") ya viene en el nombre
         return f"{val} {movil}" if movil else val
     if movil:
         return movil
@@ -1080,7 +1110,7 @@ def detect_wetsuit(text: str):
 
 
 
-CAMPOS_SUELTOS = ('client', 'agency', 'hotel', 'driver', 'guide', 'hora', 'hora_entrega',
+CAMPOS_SUELTOS = ('client', 'agency', 'hotel', 'driver', 'guide', 'ayudante', 'hora', 'hora_entrega',
                   'wetsuit', 'personal', 'dietary_restrictions', 'observaciones')
 
 
@@ -1196,7 +1226,7 @@ def campos_sueltos(text: str) -> dict:
     out = {c: r[c] for c in CAMPOS_SUELTOS if r.get(c)}
     # Sin una etiqueta clara no se arriesga: evita tomar cualquier frase como nombre
     if not re.search(r'\b(?:nombre|cliente|reserva|agencia|hotel|aloja\w*|hosped\w*|conductor|chofer|'
-                     r'veh[ií]culo|vehiculo|m[oó]vil|movil|transporte|camioneta|combi|gu[ií]a|talles?|botitas?|'
+                     r'veh[ií]culo|vehiculo|m[oó]vil|movil|transporte|camioneta|combi|gu[ií]a|ayudante|talles?|botitas?|'
                      r'perso\w*|entrega\w*|restricciones?|a\s+las?|se\s+llama|'
                      r'(?:pax|pasajeros?)\s+(?:es|son)|'
                      r'sp\s+kawen|amarok|carlin\s+gho|galooper|'
@@ -1218,9 +1248,12 @@ def merge_followup(text: str, pending: dict) -> dict | None:
     merged = dict(pending)
     changed = False
     for field in ('activity', 'site', 'pax', 'date', 'guide', 'client', 'hora', 'hotel',
-                  'agency', 'driver', 'wetsuit', 'personal', 'hora_entrega', 'ebike', 'observaciones'):
+                  'agency', 'driver', 'wetsuit', 'personal', 'hora_entrega', 'ebike', 'observaciones',
+                  'ayudante'):
         if new.get(field) and new[field] != pending.get(field):
             merged[field] = new[field]; changed = True
+    if merged.get('guide') and merged.get('ayudante'):
+        merged['guide'] = con_ayudante(merged['guide'], merged['ayudante'])
     if new.get('activity'):
         merged['gastronomy_type'] = new.get('gastronomy_type', 'AC')
     for ex in new.get('extras') or []:
@@ -1291,6 +1324,10 @@ def parse_message(text: str) -> dict:
     # ── Guía ─────────────────────────────────────────────────────────────────
     # La segunda palabra NO puede ser una palabra clave (hotel, pax, hay, etc.)
     result['guide'] = capture_name(text, r'\b(?:gu[ií]a|guiada\s+por|gu[ií]ada\s+por|lo\s+lleva|la\s+lleva|va\s+con)\b', max_words=3)
+
+    result['ayudante'] = detect_ayudante(text)
+    if result['guide'] and result['ayudante']:
+        result['guide'] = con_ayudante(result['guide'], result['ayudante'])
 
     # ── Agencia, conductor y talles de neoprene ──────────────────────────────
     result['agency']  = detect_agency(text)
@@ -1406,8 +1443,15 @@ def parse_update(text: str) -> dict | None:
 
     # "El sábado hay un valle encantado con 2 pax, guía Fer. El nombre es X" es
     # una salida nueva, no una modificación: sin verbo de cambio, no se toca nada.
-    if parece_salida_nueva(text) and not re.search(VERBOS_MODIFICACION, _sin_tildes(t)):
+    # "son 1 perso, Valle del 24/12 guía Gabriela" corrige: nadie carga una salida así.
+    corrige_personal = (re.search(r'\b(?:son|van?\s+con)\s+\d\s*perso', _sin_tildes(t))
+                        and detect_pax(text) is None)
+    if (parece_salida_nueva(text) and not corrige_personal
+            and not re.search(VERBOS_MODIFICACION, _sin_tildes(t))):
         return None
+
+    # Los verbos se buscan sin tildes: "cambiá" y "cambia" son lo mismo.
+    t = _sin_tildes(t)
 
     VERBS = r'(?:cambia[r]?|modifica[r]?|actualiza[r]?|correg[ií][r]?|ponele?|pone[r]?|mov[eé][r]?|actualiz[ao])'
 
@@ -1423,6 +1467,8 @@ def parse_update(text: str) -> dict | None:
         action = 'update_hora'
     elif re.search(r'\b(?:pas[aá]|mov[eé]|corr[eé])l[oa]s?\b', t) and (find_all_dates(text) or detect_relative_date(text)):
         action = 'update_date'
+    elif re.search(rf'(?:{VERBS}|agrega\w*|suma\w*)\s+(?:(?:el|un|a|de|como)\s+)*ayudante', t):
+        action = 'update_ayudante'
     elif re.search(rf'{VERBS}\s+(?:el\s+)?(?:gu[ií]a|guia)|nuevo\s+gu[ií]a|cambi[oó]\s+(?:el\s+)?gu[ií]a', t):
         action = 'update_guide'
     elif re.search(rf'{VERBS}\s+(?:el\s+)?(?:d[ií]a|fecha)|nueva\s+fecha|cambi[oó]\s+(?:la\s+)?fecha|mov[eé]la?\s+al?', t):
@@ -1438,7 +1484,8 @@ def parse_update(text: str) -> dict | None:
     elif re.search(rf'{VERBS}\s+(?:la\s+)?agencia|agrega[r]?\s+(?:la\s+)?agencia|'
                    rf'(?:la\s+)?agencia\s+(?:es|:)|nueva\s+agencia', t):
         action = 'update_agency'
-    elif re.search(r'\b(?:conductor|chofer|m[oó]vil)\b', t):
+    elif re.search(r'\b(?:conductor|chofer|m[oó]vil)\b', t) or re.search(
+            rf'{VERBS}\s+(?:el\s+)?transporte', t):
         action = 'update_driver'
     elif detect_wetsuit(text) and re.search(r'\b(?:talles?|botitas?|neoprene)\b', t):
         action = 'update_wetsuit'
@@ -1460,7 +1507,7 @@ def parse_update(text: str) -> dict | None:
         action = 'set_restrictions'
     elif re.search(r'como\s+restricci[oó]n', t):
         action = 'update_restrictions'
-    elif re.search(DIET_KEYWORDS, _sin_tildes(t)) and re.search(r'agrega[r]?|añadi[r]?|suma[r]?', t):
+    elif re.search(DIET_KEYWORDS, _sin_tildes(t)) and re.search(r'agrega[r]?|anadi[r]?|suma[r]?', t):
         action = 'update_restrictions'
     elif re.search(DIET_KEYWORDS, _sin_tildes(t)) and re.search(
             r'hay\s+(?:un[ao]?|\d+|uno|dos|tres|cuatro|cinco)|tiene[n]?\s+(?:un[ao]?|\d+)', t):
@@ -1524,11 +1571,16 @@ def parse_update(text: str) -> dict | None:
 
     elif action == 'update_guide':
         new_m = re.search(
-            r'(?:a|por|es|ser[aá])\s+([A-Za-záéíóúüñÁÉÍÓÚÜÑ]+(?:\s+[A-Za-záéíóúüñÁÉÍÓÚÜÑ]+)?)(?:\s*$)',
+            r'\b(?:a|por|es|ser[aá])\s+([A-Za-záéíóúüñÁÉÍÓÚÜÑ]+(?:\s+[A-Za-záéíóúüñÁÉÍÓÚÜÑ]+)?)(?:\s*$)',
             text, re.IGNORECASE
         )
         if new_m:
             result['new_value'] = new_m.group(1).strip().title()
+
+    elif action == 'update_ayudante':
+        partes = re.split(r'\s+(?:a|es|por)\s+', text, flags=re.IGNORECASE)
+        result['new_value'] = detect_ayudante(text) or (
+            capture_name(' ' + partes[-1], r'^', max_words=3) if len(partes) > 1 else None)
 
     elif action == 'update_date':
         if len(all_dates) >= 2:
@@ -1558,7 +1610,9 @@ def parse_update(text: str) -> dict | None:
 
     elif action == 'update_hotel':
         # "agrega el hotel Llao Llao al kayak de Lark" / "el hotel es Panamericano"
-        result['new_value'] = capture_name(text, r'\bhotel\b', max_words=3) or _valor_final(text)
+        partes = re.split(r'\s+(?:a|es|por)\s+', text, flags=re.IGNORECASE)
+        result['new_value'] = capture_name(text, r'\bhotel\b', max_words=3) or (
+            capture_name('hotel ' + partes[-1], r'\bhotel\b', max_words=3) if len(partes) > 1 else None)
 
     elif action in ('add_extra', 'remove_extra'):
         result['new_value'] = detect_extras(text)
@@ -1567,7 +1621,10 @@ def parse_update(text: str) -> dict | None:
         result['new_value'] = detect_agency(text)
 
     elif action == 'update_driver':
-        result['new_value'] = detect_driver(text) or _valor_final(text)
+        # "cambiá el transporte del kayak de Lark a X y Z": vale lo que va al final
+        partes = re.split(r'\s+(?:a|es|por)\s+', text, flags=re.IGNORECASE)
+        final = capture_name(' ' + partes[-1], r'^', max_words=3, por_tramos=True) if len(partes) > 1 else None
+        result['new_value'] = final or detect_driver(text)
 
     elif action == 'update_wetsuit':
         result['new_value'] = detect_wetsuit(text)

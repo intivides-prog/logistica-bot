@@ -946,6 +946,7 @@ UNIDADES_TRAS_NUMERO = {'pax', 'paxs', 'perso', 'persos', 'persona', 'personas',
 
 def con_ayudante(guia: str, ayudante: str) -> str:
     """'Julián Donatelli' + 'Rodrigo García' → 'Julián Donatelli - Rodrigo García'."""
+    guia = re.sub(r'^Lark\s*[-–]\s*Melanie(?:\s+Gardner)?', 'Lark Melanie Gardner', guia, flags=re.I)  # es una sola persona
     return f"{guia.split(' - ')[0]} - {ayudante}"
 
 

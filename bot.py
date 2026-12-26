@@ -756,11 +756,17 @@ async def _procesar_excel(update: Update, key, partes: list):
         await update.message.reply_text("No encontré filas del Excel en ese mensaje. No cargué nada.")
         return
     salteadas = [f for f in filas if f.get('_saltear')]
-    lista = [f for f in filas if not f.get('_saltear')]
+    lista = [f for f in filas if not f.get('_saltear') and not f.get('_blp')]
+    solo_perso = [f['_blp'] for f in filas if f.get('_blp')]
     db.incr_counter('reglas')
     if salteadas:
         await update.message.reply_text("Estas no llevan despacho, las salteo:\n" + '\n'.join(
             f"• {f['activity']} — {f.get('client') or '?'} ({f['date'].strftime('%d/%m')})" for f in salteadas))
+    for b in solo_perso:
+        await update.message.reply_text(
+            "🥪 Esta lleva solo box lunch de personal, sin planilla. Si está bien, copiá y mandame:\n\n"
+            f"despacho {b['cantidad']} box lunch de personal el {b['fecha'].strftime('%d/%m/%Y')} "
+            f"entrega {b['hora_entrega'] or '?'} \"{b['nombre']}\"" + (f" guía {b['guide']}" if b['guide'] else ''))
     if lista:
         await _mostrar_lote(update, key, lista)
 
@@ -1935,7 +1941,7 @@ async def handle_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     )
 
 
-VERSION = "v29 — 26/12/2026"
+VERSION = "v30 — 26/12/2026"
 NOVEDADES = [
     "Mensajes largos con todos los datos juntos",
     "Varias reservas en un mismo mensaje",

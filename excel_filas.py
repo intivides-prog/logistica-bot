@@ -29,7 +29,7 @@ AGENCIAS = ['Say Hueque', 'Say Knowmad', 'Say VAYA', 'Travel 54', 'Borello Trave
             'De La Paz Tur', 'Latventure', 'Madi Lang']
 
 TRANSPORTES = (r'(?:julio\s+picabea|sp\s+kawen|sp\s*\d|amarok|mechi|hiace|nissan|galooper|carlin|gast[oó]n\s+arroyo|'
-               r'angostura\s+vip|agust[ií]n\s+kato|h\s?\d\b|(?<=\s\s)\S+\s+\S+\s+auto\b)')
+               r'angostura\s+vip|manuel\s+pared|agust[ií]n\s+kato|h\s?\d\b|(?<=\s\s)\S+\s+\S+\s+auto\b)')
 
 ACTIVIDADES = [
     r'FD KAYAK/KAYAK Y TREKKING (?:MASCARDI|LLAO[ -]LLAO|LAGO \w+|\w+)', r'FD KAYAK Y TREKKING PARQUE LLAO[ -]LLAO',
@@ -41,11 +41,11 @@ ACTIVIDADES = [
     r'RIOS Y LAGOS DEL LIMAY', r'LAGOS Y CASCADAS DEL MANSO', r'FD MONTA[NÑ]AS Y GLACIARES DEL TRONADOR',
     r'FD SAN MARTIN DE LOS ANDES', r'NAVEGACION BRAZO TRISTEZA/ISLA PVT', r'NAVEGACION PVT VILLA LA ANGOSTURA',
     r'BRAZO TRISTEZA REG TRF PVT(?: Y GUIA)?', r'PUERTO BLEST REG TRF PVT', r'VILLA LA ANGOSTURA FD',
-    r'TRF (?:IN|OUT)\b[^\t]*?(?=  |$)', r'DIA LIBRE', r'EXPERIENCIA [A-ZÑ ]+?(?=  |$)',
+    r'FD VILLA LA ANGOSTURA \+ NAV ARRAYANES', r'TRF (?:IN|OUT)\b[^\t]*?(?=  |$)', r'DIA LIBRE', r'EXPERIENCIA [A-ZÑ ]+?(?=  |$)',
 ]
 RE_ACT = re.compile('|'.join(f'(?:{a})' for a in ACTIVIDADES), re.I)
 SIN_DESPACHO = re.compile(r'^\s*(?:TRF\s+(?:IN|OUT)|TRANSFER|DIA\s+LIBRE)', re.I)
-RE_COMIDA = re.compile(r'(?<![A-Za-z])(?:(\d+)\s+)?(AC|BLG|BLT|BL|EEPP|EPP|SNACKS?)(?![A-Za-z])')
+RE_COMIDA = re.compile(r'(?<![A-Za-z])(?:(\d+)\s+)?(AC|BLG|BLT|BLP|BL|EEPP|EPP|SNACKS?)(?![A-Za-z])')
 
 RE_DIETA = re.compile(
     r'al[eé]rg|allerg|cel[ií]ac|coeliac|celiaq|gluten|tacc|vegan|veget|veggie|pesc[ae]t|kosher|halal|intoler|lactos|'
@@ -454,6 +454,8 @@ def _actividad(cruda: str, comida: str) -> tuple:
     sitio = p.detect_site(n)
     if re.search(r'fd kayak/kayak', n):
         return 'FD Kayak', sitio, None
+    if re.search(r'nav.*arrayanes|bays\s+and\s+forest', n):
+        return 'Navegacion Regular', 'Villa La Angostura', None
     if 'puerto blest' in n:
         return 'Navegacion Regular', 'Puerto Blest', None
     act = p.detect_activity(n)
@@ -506,13 +508,19 @@ def armar(f: dict) -> dict:
         obs.append('Self drive')
         hotel = ''
     r['hotel'] = {'charming': 'Charming Lodge'}.get(hotel.lower()) or _nombre(hotel) or None
-    vla = bool(re.search(r'\bvla\b|angostura|correntoso', p._sin_tildes(f"{cruda} {hotel}")))
+    # El margen largo es cuando buscan a los pasajeros en Villa La Angostura, no por ir a pasear ahí
+    en_vla = bool(re.search(r'\bvla\b|angostura|correntoso|las\s+balsas|bah[ií]a\s+manzano|\bluma\b', p._sin_tildes(hotel)))
+    va_vla = bool(re.search(r'\bvla\b|angostura', p._sin_tildes(cruda)))
+    vla = en_vla or (va_vla and not hotel)
     r['hora'], pick = _retiro(f.get('hora'), vla)
+    if va_vla and not en_vla and r['hora']:
+        avisos.append(f"va a Villa La Angostura y busca en {r['hotel'] or 'otro lado'}: confirmá el retiro")
     if re.search(r'colonia\s+suiza', f.get('hora') or '', re.I):
         obs.append(f'encuentro {pick} en Colonia Suiza')
 
     # Gente: guía, ayudante y cuántas comidas de personal
     guia, ayud = _nombre(f.get('guia')), _nombre(f.get('ayudante'))
+    guia = re.sub(r'^Lark\s*[-–]\s*Melanie(?:\s+Gardner)?', 'Lark Melanie Gardner', guia, flags=re.I)   # es una sola persona
     pide = re.search(r'\bayudante\b\s*:?\s*([^-–,(+]*)', comida, re.I)
     if pide and not ayud:
         ayud = _nombre(pide.group(1).strip().title()) if pide.group(1).strip() else ''
@@ -579,6 +587,12 @@ def armar(f: dict) -> dict:
     resto = sin_interpretar(notas)
     if resto:
         avisos.append(f'no cargué esta nota, fijate si sirve: "{resto}"')
+    blp = re.match(r'(\d+)\s*BLP\b', comida, re.I)
+    if blp:
+        # solo box lunch para el personal: no lleva planilla
+        titulo = ' - '.join(x for x in (_nombre(re.sub(r'^(?:FD|HD)\s+', '', cruda)), r['driver']) if x)[:60]
+        r['_blp'] = {'cantidad': int(blp.group(1)), 'nombre': titulo, 'guide': r['guide'], 'fecha': r['date'],
+                     'hora_entrega': r['hora'], 'destino': 'ambos', 'pax': None}
     r['_avisos'] = avisos
     if not r['guide'] and not any('guía' in x for x in avisos):
         avisos.append('sin guía')

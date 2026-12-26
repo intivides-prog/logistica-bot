@@ -164,7 +164,7 @@ def armar_fila(exc: dict) -> list:
 
     personal = exc.get('personal')
     if personal is None:
-        personal = generator.default_personal(exc.get('activity') or '')
+        personal = generator.default_personal(exc.get('activity') or '', pax)
     cantidad = f"{pax} + {personal} perso" if pax else ''
 
     codigo = generator.gastro_code(exc.get('activity') or '')

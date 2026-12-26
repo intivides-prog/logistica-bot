@@ -449,7 +449,7 @@ def descripcion_salida(params: dict) -> str:
     pax = params.get('pax')
     personal = params.get('personal')
     if personal in (None, ''):
-        personal = generator.default_personal(actividad)
+        personal = generator.default_personal(actividad, params.get('pax'))
     grupo = _grupo(params)
     if params.get('client') and params.get('agency'):
         grupo += f" ({params['agency']})"

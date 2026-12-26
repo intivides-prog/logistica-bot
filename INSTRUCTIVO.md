@@ -67,6 +67,21 @@ en la 3 ayudante Rodrigo García
 
 ---
 
+### Pegar las filas del Excel
+
+Copiá las filas completas de la planilla de reservas y pegalas en Telegram, las que quieras juntas. Conviene hacerlo **en el chat privado con el bot**, porque las filas traen pasaportes y teléfonos. El bot no los guarda.
+
+De cada fila calcula solo:
+
+- **Retiro:** media hora antes del pick up. En Villa La Angostura, 1 h 40 antes. En Colonia Suiza, 1 hora antes.
+- **Personal:** 2, o 1 en los trekkings. En kayak van 3 si los pax son impares o son 5 o más.
+- **Dietas y alergias:** con las mismas palabras de la fila. Revisalas siempre antes de confirmar.
+- **Talles:** en número argentino. Si no dice si es hombre o mujer, muestra los dos.
+
+Los traslados y los días libres los saltea. Te muestra todo antes de generar, y se corrige igual que siempre: *en la 2 ayudante Nico*.
+
+---
+
 ## 3. Cambiar algo de una salida ya cargada
 
 Decíselo y listo. Actualiza la planilla, DESPACHOS y el Calendar de una sola vez:

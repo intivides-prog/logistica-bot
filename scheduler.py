@@ -65,7 +65,9 @@ def build_gastro_summary(excursions: list) -> str:
         actividad = ex.get('activity') or ''
         codigo = generator.gastro_code(actividad)
         pax = ex.get('pax') or 0
-        personal = ex.get('personal') or generator.default_personal(actividad)
+        personal = ex.get('personal')
+        if personal is None:
+            personal = generator.default_personal(actividad, pax)
         nombre = ex.get('client') or ex.get('agency') or ex.get('guide') or '—'
 
         linea = f"{pax} {codigo}"
@@ -242,26 +244,30 @@ def setup_scheduler(bot) -> AsyncIOScheduler:
     scheduler = AsyncIOScheduler(timezone=TZ)
 
     scheduler.add_job(
-        lambda: asyncio.ensure_future(job_gastro_summary(bot)),
+        job_gastro_summary,
         CronTrigger(hour=11, minute=0, timezone=TZ),
+        args=[bot],
         id='gastro_summary',
         replace_existing=True,
     )
     scheduler.add_job(
-        lambda: asyncio.ensure_future(job_guide_messages(bot)),
+        job_guide_messages,
         CronTrigger(hour=16, minute=0, timezone=TZ),
+        args=[bot],
         id='guide_messages',
         replace_existing=True,
     )
     scheduler.add_job(
-        lambda: asyncio.ensure_future(job_backroads(bot)),
+        job_backroads,
         CronTrigger(hour=10, minute=45, timezone=TZ),
+        args=[bot],
         id='backroads',
         replace_existing=True,
     )
     scheduler.add_job(
-        lambda: asyncio.ensure_future(job_backup_db(bot)),
+        job_backup_db,
         CronTrigger(hour=3, minute=30, timezone=TZ),
+        args=[bot],
         id='backup_db',
         replace_existing=True,
     )

@@ -25,6 +25,7 @@ import ai_parser
 import planillas
 import sheets_service
 import borrado
+import excel_filas
 
 logging.basicConfig(
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
@@ -694,15 +695,91 @@ def _linea_lote(i: int, p: dict) -> str:
                             ('hotel', 'hotel'), ('driver', 'conductor'), ('wetsuit', 'talles'),
                             ('dietary_restrictions', '')):
         if p.get(campo):
-            extra.append(f"{etiqueta} {p[campo]}".strip())
+            extra.append(_sin_marcas(f"{etiqueta} {p[campo]}".strip()))
     if p.get('extras'):
         extra.append(', '.join(generator.EXTRAS_LABEL[e] for e in generator.parse_extras(p['extras'])))
     if extra:
         linea += "\n     _" + ' · '.join(extra) + "_"
+    if p.get('personal') is not None:
+        linea += f"\n     👥 {p['personal']} perso"
+        if p.get('_pick'):
+            linea += f" · pick up {p['_pick']}"
+    if p.get('observaciones'):
+        linea += f"\n     📝 {_sin_marcas(p['observaciones'])}"
+    for aviso in p.get('_avisos') or []:
+        linea += f"\n     ⚠️ {_sin_marcas(aviso)}"
     faltan = msg_parser.format_missing(p)
     if faltan:
         linea += "\n     ⚠️ falta: " + ', '.join(faltan)
     return linea
+
+
+# ── Filas pegadas del Excel ───────────────────────────────────────────────────
+# Telegram corta los mensajes largos en varios: se juntan los que llegan seguidos.
+EXCEL_BUFFER = {}
+ESPERA_EXCEL = 3.0
+
+
+def _junta_excel(key, text: str) -> bool:
+    """¿Este mensaje es parte de una tanda de filas del Excel?"""
+    return key in EXCEL_BUFFER or excel_filas.parece_excel(text) or len(text) > 3500
+
+
+async def _recibir_excel(update: Update, key, text: str):
+    tanda = EXCEL_BUFFER.setdefault(key, {'partes': {}, 'tarea': None})
+    tanda['partes'][update.message.message_id] = text
+    if tanda['tarea']:
+        tanda['tarea'].cancel()
+
+    async def _esperar():
+        await asyncio.sleep(ESPERA_EXCEL)
+        EXCEL_BUFFER.pop(key, None)
+        try:
+            await _procesar_excel(update, key, [tanda['partes'][k] for k in sorted(tanda['partes'])])
+        except Exception as e:
+            logger.exception(f"[Excel] No pude leer las filas: {e}")
+            await update.message.reply_text("⚠️ No pude leer esas filas. No cargué nada.")
+    tanda['tarea'] = asyncio.create_task(_esperar())
+
+
+def _unir_partes(partes: list) -> str:
+    """Una parte de casi 4096 letras fue cortada por Telegram a mitad de fila; si no, son mensajes aparte."""
+    texto = partes[0]
+    for antes, sigue in zip(partes, partes[1:]):
+        texto += (' ' if len(antes) > 3900 else '\n') + sigue
+    return texto
+
+
+async def _procesar_excel(update: Update, key, partes: list):
+    filas = excel_filas.leer(_unir_partes(partes), db.known_guides())
+    if not filas:
+        await update.message.reply_text("No encontré filas del Excel en ese mensaje. No cargué nada.")
+        return
+    salteadas = [f for f in filas if f.get('_saltear')]
+    lista = [f for f in filas if not f.get('_saltear')]
+    db.incr_counter('reglas')
+    if salteadas:
+        await update.message.reply_text("Estas no llevan despacho, las salteo:\n" + '\n'.join(
+            f"• {f['activity']} — {f.get('client') or '?'} ({f['date'].strftime('%d/%m')})" for f in salteadas))
+    if lista:
+        await _mostrar_lote(update, key, lista)
+
+
+def _sin_marcas(texto) -> str:
+    """Saca los signos que Telegram toma como formato y harían fallar el mensaje."""
+    return re.sub(r'[*_`\[\]]', ' ', str(texto))
+
+
+async def _responder_largo(update: Update, texto: str):
+    """Telegram admite 4096 letras por mensaje: si es más largo, se parte entre salidas."""
+    actual = ''
+    for bloque in re.split(r'\n(?=\d+\. |\n)', texto):
+        if actual and len(actual) + len(bloque) > 3600:
+            await update.message.reply_text(actual, parse_mode='Markdown')
+            actual = ''
+        actual += ('\n' if actual else '') + bloque
+    if actual.strip():
+        await update.message.reply_text(actual, parse_mode='Markdown')
 
 
 async def _mostrar_lote(update: Update, key, lista: list):
@@ -714,10 +791,11 @@ async def _mostrar_lote(update: Update, key, lista: list):
         pie = ("\n\nFaltan datos en: " + ', '.join(f"la {n}" for n in incompletas) +
                ".\nCompletalas así: _\"en la 2 son 5 pax\"_")
     else:
-        pie = ("\n\n¿Genero las {} planillas? _(sí / no)_\n"
-               "Para corregir algo: _\"en la 2 el guía es Fede\"_").format(len(lista))
-    await update.message.reply_text(f"Entendí {len(lista)} salidas:\n\n{cuerpo}{pie}",
-                                    parse_mode='Markdown')
+        pregunta = f"¿Genero las {len(lista)} planillas?" if len(lista) > 1 else "¿Genero la planilla?"
+        pie = (f"\n\n{pregunta} _(sí / no)_\n"
+               f"Para corregir algo: _\"en la {min(2, len(lista))} el guía es Fede\"_")
+    titulo = f"Entendí {len(lista)} salidas:" if len(lista) > 1 else "Entendí 1 salida:"
+    await _responder_largo(update, f"{titulo}\n\n{cuerpo}{pie}")
 
 
 async def _generar_lote(update: Update, lista: list):
@@ -1659,6 +1737,11 @@ async def handle_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     key = (update.effective_chat.id, update.effective_user.id if update.effective_user else 0)
     pending = PENDING_PLANILLAS.get(key)
 
+    # 0. Filas pegadas del Excel ───────────────────────────────────────────────
+    if _junta_excel(key, text):
+        await _recibir_excel(update, key, text)
+        return
+
     # Si nadie mandó /start todavía, los avisos diarios van a este chat
     if not db.get_setting('chat_id'):
         db.save_setting('chat_id', str(update.effective_chat.id))
@@ -1852,7 +1935,7 @@ async def handle_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     )
 
 
-VERSION = "v27 — 23/12/2026"
+VERSION = "v28 — 26/12/2026"
 NOVEDADES = [
     "Mensajes largos con todos los datos juntos",
     "Varias reservas en un mismo mensaje",
@@ -1872,6 +1955,9 @@ NOVEDADES = [
     "Cambios de horario, personal y transporte en salidas ya cargadas",
     "La hora de retiro también va a DESPACHOS",
     "Ayudante, junto al guía",
+    "Lee las filas pegadas del Excel de reservas",
+    "Las observaciones salen en la planilla",
+    "Avisos automáticos de las 11 y las 16 arreglados",
 ]
 
 

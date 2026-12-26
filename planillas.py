@@ -145,6 +145,8 @@ def build_file(row: dict, output_dir: str) -> tuple[str, bool]:
                 val = ws[cell].value or val     # respeta el nombre que pusieron a mano
             if val not in (None, ''):
                 ws[cell].value = val
+        if params.get('observaciones'):
+            generator.poner_observaciones(ws, params['observaciones'])
         # Extras pedidos después de editar a mano: se agregan al final si no están
         titles = {str(ws[f"A{r}"].value or '').strip() for r in range(1, ws.max_row + 1)}
         faltan = [e for e in generator.parse_extras(row.get('extras'))

@@ -168,7 +168,21 @@ def _cabecera(ws, params):
     ws["A6"].font = Font(name="Arial", bold=True, size=10, color="CC0000")
     ws["B6"].font = Font(name="Arial", bold=True, size=11, color="1A6B1A")
     ws["B6"].fill = _auto
-    _gap(ws, 13)
+    if params.get('observaciones'):
+        poner_observaciones(ws, params['observaciones'])
+    else:
+        _gap(ws, 13)
+
+
+def poner_observaciones(ws, texto):
+    """La fila 13, que separa la cabecera del equipamiento, lleva las observaciones si hay."""
+    if 'B13:C13' in [str(r) for r in ws.merged_cells.ranges]:
+        ws.unmerge_cells('B13:C13')
+    _lv(ws, 13, "OBSERVACIONES:", str(texto), mode="input")
+    ws["B13"].alignment = Alignment(horizontal="left", vertical="top", wrap_text=True)
+    ws["A13"].alignment = Alignment(horizontal="left", vertical="top")
+    renglones = sum(-(-len(l) // 52) or 1 for l in str(texto).split('\n'))
+    ws.row_dimensions[13].height = max(16, 14 * renglones + 4)
 
 # ── Templates de secciones ─────────────────────────────────────────────────────
 # Cada item: (label, value, mode)
@@ -233,7 +247,7 @@ TEMPLATES = {
         # Vajilla, mobiliario y comida van solo con los pax. El personal come box lunch:
         # 1 chofer siempre y 1 guía hasta 4 pax, 2 guías desde 5. Si el mensaje dice
         # "+ N perso", manda ese número.
-        'personal_row': ("Personal box lunch", f"=IF({PAX}<=4,2,3)", "input"),
+        'personal_row': ("Personal box lunch", f"=IF(OR({PAX}>=5,MOD({PAX},2)=1),3,2)", "input"),
         'gastronomy_type': 'AC',
     },
 
@@ -626,8 +640,21 @@ def gastro_code(activity: str) -> str:
     return GASTRO_CODES.get(act, 'BL')
 
 
-def default_personal(activity: str) -> int:
-    return PERSONAL_DEFAULT.get(resolve_activity(activity or ''), 2)
+def default_personal(activity: str, pax=None) -> int:
+    """
+    Kayak: 2, y 3 si los pax son impares (va un ayudante) o si son 5 o más.
+    MTB: 2, y 3 desde 7 pax (dos guías). Es lo mismo que calcula la planilla.
+    """
+    act = resolve_activity(activity or '')
+    try:
+        n = int(pax or 0)
+    except (TypeError, ValueError):
+        n = 0
+    if act in ('FD Kayak', 'HD Kayak') and (n % 2 == 1 or n >= 5):
+        return 3
+    if 'MTB' in act and n >= 7:
+        return 3
+    return PERSONAL_DEFAULT.get(act, 2)
 
 
 # ── Productos sin planilla ────────────────────────────────────────────────────

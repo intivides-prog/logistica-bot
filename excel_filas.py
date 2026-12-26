@@ -49,12 +49,17 @@ RE_COMIDA = re.compile(r'(?<![A-Za-z])(?:(\d+)\s+)?(AC|BLG|BLT|BL|EEPP|EPP|SNACK
 
 RE_DIETA = re.compile(
     r'al[eé]rg|allerg|cel[ií]ac|coeliac|celiaq|gluten|tacc|vegan|veget|veggie|pesc[ae]t|kosher|halal|intoler|lactos|'
-    r'diabet|embaraz|pregnan|\bno\s+com|\bno\s+eat|\bdoes\s*n.t\s+eat|\bNO\s+[a-záéíóúñ]|\bno\s+(?:beef|pork|pine|nuts?|fish|'
+    r'diabet|embaraz|pregnan|\bno\s+com|\bno\s+eat|\bdoes\s*n.t\s+eat|:\s*NO\s+[a-záéíóúñ]|\bno\s+(?:beef|pork|pine|nuts?|fish|'
     r'shell|dairy|eggs?|red\s+meat|meat|seafood|cerdo|pescado|carne|man[ií]|nuez|nueces|huevo)|\bsin\s+(?:cerdo|carne|sal|'
     r'l[aá]cteos|huevo|man[ií]|nueces|pescado|mariscos)', re.I)
 RE_SIN_DIETA = re.compile(
     r'[^.,;\n(]*\b(?:no\s+(?:specific\s+)?(?:food|dietary)(?:\s+(?:restrictions?|requirements?))?|sin\s+restricci\w+|'
     r'no\s+tienen?\s+restricci\w+|no\s+restrictions?)[^.;\n)]*', re.I)
+
+RE_SIN_INFORMAR = re.compile(r'restricci\w+\s+(?:no\s+informad\w+|sin\s+informar|a\s+confirmar|pendientes?)', re.I)
+RE_SALUD = re.compile(r'rodilla|lesi[oó]n|lesionad|problemas?\s+(?:en|de|con)|operad[oa]|cirug[ií]a|asma|card[ií]ac|coraz[oó]n|epilep|'
+                      r'movilidad|silla\s+de\s+ruedas|v[eé]rtigo|no\s+sabe\s+nadar|tener\s+en\s+cuenta|\bknee|injur|asthma|surgery|'
+                      r'medical|heart|can.?t\s+swim|back\s+pain|wheelchair|epipen', re.I)
 
 GLOSARIO = [(r'\b(?:is|are)\s+allergic\s+to\b', 'alergia a'), (r'\ballergic\s+to\b', 'alergia a'), (r'\ballerg(?:y|ies)\b', 'alergia'),
             (r'\bpine\s+nuts\b', 'piñones'), (r'\bpeanuts?\b', 'maní'), (r'\btree\s+nuts\b', 'frutos secos'), (r'\bnuts\b', 'frutos secos'),
@@ -62,7 +67,7 @@ GLOSARIO = [(r'\b(?:is|are)\s+allergic\s+to\b', 'alergia a'), (r'\ballergic\s+to
             (r'\bseafood\b', 'mariscos y pescado'), (r'\bdairy\b', 'lácteos'), (r'\beggs?\b', 'huevo'), (r'\bcoeliac\b|\bceliac\b', 'celíaco'),
             (r'\bvegetarian\b', 'vegetariano'), (r'\bvegan\b', 'vegano'), (r'\bdoes\s*n.t\s+eat\b', 'no come')]
 
-TALLE_H = {7: '39-40', 7.5: '40', 8: '40-41', 8.5: '41', 9: '41-42', 9.5: '42', 10: '42-43', 10.5: '43', 11: '44',
+TALLE_H = {5: '37', 5.5: '37-38', 6: '38', 6.5: '39', 7: '39-40', 7.5: '40', 8: '40-41', 8.5: '41', 9: '41-42', 9.5: '42', 10: '42-43', 10.5: '43', 11: '44',
            11.5: '44-45', 12: '45', 12.5: '45-46', 13: '46', 14: '47'}
 TALLE_M = {5: '35', 5.5: '35-36', 6: '36', 6.5: '36-37', 7: '37', 7.5: '37-38', 8: '38', 8.5: '38-39', 9: '39',
            9.5: '39-40', 10: '40', 10.5: '41', 11: '41-42', 12: '42-43'}
@@ -108,7 +113,7 @@ def sin_datos_personales(text: str) -> str:
     t = re.sub(r'\b(?=[A-Z0-9]*\d)[A-Z0-9]{8,12}\b', ' ', t)                      # pasaportes
     t = re.sub(r'\b\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\b', ' ', t)                      # nacimientos
     t = re.sub(r'\b\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{2,4}\b', ' ', t, flags=re.I)
-    t = re.sub(r'\b(?:Estados\s+Unidos|Deuts?c?hs?|USA|GER)\b', ' ', t)
+    t = re.sub(r'\b(?:Estados\s+Unidos|M[eé]xico|Brasil|Canad[aá]|Espa[ñn]a|Deuts?c?hs?|USA|GER)\b', ' ', t)
     return t
 
 
@@ -181,6 +186,27 @@ def _altura(t: str):
     return None
 
 
+def _talle_suelto(x: str) -> list:
+    """'Max 42', 'Wes-6.5, S', '… - Melanie talla 38': una persona de un renglón con varias."""
+    x = re.sub(r'\s+-\s+(?:s/|sin\s|talles?\s).*$', '', x, flags=re.I)
+    m = None
+    for m in re.finditer(r"([A-ZÁÉÍÓÚÑ][\w'’]+)\s*[-–:]?\s*(?:talla|talle|shoe(?:\s+size)?|calzado)?\s*"
+                         r"(\d{1,2}(?:\.5)?(?:\s*o\s*\d{2})?)(?![\d/])", x):
+        pass
+    if not m:
+        return []
+    n = float(re.match(r'[\d.]+', m.group(2)).group(0))
+    if not (4 <= n <= 14 or 34 <= n <= 48):
+        return []
+    if n >= 34:
+        calzado = re.sub(r'\s*o\s*', '-', m.group(2))
+    else:
+        op = [f"{k} {t[n]}" for k, t in (('H', TALLE_H), ('M', TALLE_M)) if n in t]
+        calzado = f"US {n:g}" + (f" ({' / '.join(op)})" if op else '')
+    campera = _campera(' ' + x[m.end():])
+    return [(m.group(1), m.group(1), ' '.join(y for y in (calzado, campera) if y))]
+
+
 def leer_talles(notas: str) -> list:
     """Un renglón por persona: calzado argentino aproximado, campera y altura si está."""
     salida, seccion, persona = [], None, None
@@ -189,6 +215,12 @@ def leer_talles(notas: str) -> list:
         salida.append((nom, nom, f"{int(cm) / 100:.2f}".replace('.', ',') + ' m'))
     for linea in re.split(r'[\n•]', notas):
         persona = _persona_del_renglon(linea, persona)
+        varios = re.split(r"\s*/\s*(?=[A-ZÁÉÍÓÚÑ])|,\s*(?=[A-ZÁÉÍÓÚÑ][\w'’]+\s*[-–:]?\s*\d)", linea)
+        if len(varios) > 1:
+            for x in varios:
+                for dato in _talle_suelto(x):
+                    salida = [y for y in salida if y[0] != dato[0]] + [dato]
+            continue
         if not linea.strip():
             seccion = None
         if re.search(r'\d\s*cm\b.*\d\s*cm\b', linea) or re.search(r'(?:talles?|shoes?)[^\d\n]{0,20}\d[\d.\s]*,[\s\d.]+,', linea, re.I):
@@ -256,6 +288,32 @@ def leer_avisos(notas: str) -> list:
         if m:
             out.append('Calzado US: ' + _limpio(m.group(1)))
     return out
+
+
+def leer_salud(notas: str) -> list:
+    out = []
+    for l in re.split(r'\n|\s+[-–]\s+|//', notas):
+        l = _limpio(l.strip(' ".'))
+        if RE_SALUD.search(l) and not RE_DIETA.search(l):
+            out.append(l[:200])
+    return out
+
+
+def sin_interpretar(notas: str) -> str:
+    """Lo que quedó afuera, para que lo mire una persona. Sin nombres sueltos ni datos personales."""
+    comunes = (r'nombre|remera|calzado|talles?|talla|detalle|pasajeros?|peso|sistema|completos?|cargados?|shoes?|size|jacket|small|'
+               r'medium|meduim|large|extra|women|child|high|years?|años|carpeta|requested|info|here|trip|kayaking|nickname|bikes|'
+               r'restricciones|dietary|specific|both|active|sporty|informadas|tall|remeras?|para|with|from|that|this|pass|aylu|dani|astor')
+    fuera = []
+    for l in re.split(r'\n|\s+[-–]\s+|//|•', notas):
+        l = _limpio(l.strip(' ".-'))
+        if (not l or RE_DIETA.search(l) or RE_SALUD.search(l) or leer_avisos(l) or leer_talles(l) or _altura(l)
+                or RE_SIN_INFORMAR.search(l) or RE_SIN_DIETA.search(l)):
+            continue
+        propias = [w for w in re.findall(r'(?<![\w])[a-záéíóúñ]{4,}', l) if not re.fullmatch(comunes, w)]
+        if propias:
+            fuera.append(l)
+    return ' / '.join(fuera)[:300]
 
 
 # ── Lectura de columnas ───────────────────────────────────────────────────────
@@ -329,7 +387,7 @@ def _por_vocabulario(text: str, guias: list) -> list:
     for m in ANCLA.finditer(text):
         corte = text.find('\n', m.end())
         corte = len(text) if corte < 0 else corte
-        cola = text[m.end():corte]
+        cola = re.sub(r'\bEPPP\b', 'EEPP', text[m.end():corte])
         f = dict.fromkeys(CAMPOS, '')
         f['fecha'] = m.group(1)
         f['notas'], f['agencia'], f['notas2'] = _separar_agencia(text[fin:m.start()])
@@ -422,7 +480,19 @@ def armar(f: dict) -> dict:
 
     npax = re.search(r'\d+', f.get('pax') or '')
     pax = r['pax'] = int(npax.group(0)) if npax else None
-    comida = _limpio(f.get('comida'))
+    comida = re.sub(r'\bEPPP\b', 'EPP' if re.search(r'pollo', cruda, re.I) else 'EEPP', _limpio(f.get('comida')))
+    # "EEPP (1 NO COME CARNES ROJAS)": la dieta también puede venir en la comida o en el detalle
+    dieta_aparte = []
+    for campo in ('comida', 'detalle'):
+        texto = comida if campo == 'comida' else _limpio(f.get('detalle'))
+        for trozo in re.findall(r'\([^)]*\)', texto) + ([] if '(' in texto else re.split(r'\s+-\s+', texto)):
+            if RE_DIETA.search(trozo):
+                dieta_aparte.append(trozo.strip('() '))
+                texto = texto.replace(trozo, ' ')
+        if campo == 'comida':
+            comida = _limpio(texto)
+        else:
+            f['detalle'] = _limpio(texto)
     r['activity'], r['site'], aviso = _actividad(cruda, comida)
     if aviso:
         avisos.append(aviso)
@@ -495,13 +565,20 @@ def armar(f: dict) -> dict:
     obs += [x.strip(' -') for x in (detalle, sobra, permisos) if len(x.strip(' -')) > 2]
 
     notas = sin_datos_personales('\n'.join(x for x in (f.get('notas'), f.get('notas2'), f.get('suelto')) if x))
-    dietas = leer_dietas(notas, pax)
+    dietas = leer_dietas('\n'.join(dieta_aparte + [notas]), pax)
+    if RE_SIN_INFORMAR.search(notas):
+        obs.append('RESTRICCIONES NO INFORMADAS')
+        avisos.append('la fila dice que no informaron las restricciones')
+    obs += leer_salud(notas)
     r['dietary_restrictions'] = ', '.join(dietas) or None
     talles = leer_talles(notas)
     if talles:
         obs.append('Talles: ' + ', '.join(talles))
     obs += [x for x in leer_avisos(notas) if x not in obs]
     r['observaciones'] = ' · '.join(obs) or None
+    resto = sin_interpretar(notas)
+    if resto:
+        avisos.append(f'no cargué esta nota, fijate si sirve: "{resto}"')
     r['_avisos'] = avisos
     if not r['guide'] and not any('guía' in x for x in avisos):
         avisos.append('sin guía')

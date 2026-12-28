@@ -18,7 +18,9 @@ import generator
 import parser as p
 
 DIAS = r'(?:lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo)'
-ANCLA = re.compile(rf'(\d{{1,2}}/\d{{1,2}}/\d{{4}})[ \t]+{DIAS}[ \t]+\d{{1,2}}[ \t]+\d{{1,2}}[ \t]+\d{{4}}', re.I)
+# "31/12/2026 jueves 31 12 2026", o solo la fecha si se copió con esas columnas ocultas (va pegada a la hora)
+ANCLA = re.compile(rf'(\d{{1,2}}/\d{{1,2}}/\d{{4}})(?:[ \t]+{DIAS}[ \t]+\d{{1,2}}[ \t]+\d{{1,2}}[ \t]+\d{{4}}|'
+                   r'(?=[ \t]+\(?\d{1,2}[:.]\d{2}\)?\s*(?:hs)?\b))', re.I)
 
 # Minutos entre el retiro del despacho y el pick up
 MARGEN, MARGEN_VLA, MARGEN_COLONIA = 30, 100, 60
@@ -26,7 +28,7 @@ MARGEN, MARGEN_VLA, MARGEN_COLONIA = 30, 100, 60
 AGENCIAS = ['Say Hueque', 'Say Knowmad', 'Say VAYA', 'Travel 54', 'Borello Travel', 'Gador Viajes', 'Hi Travel',
             'HT Argentina', 'Argentina On The Go', 'Argentina Adventure', 'Glove Travel', 'Glove', 'Abercrombie',
             'V&V', 'Beyond BA', 'Kallpa Tour', 'Kallpa', 'Swan Turismo', 'GFT', 'Barlan Travel', 'Barlan',
-            'De La Paz Tur', 'Latventure', 'Madi Lang']
+            'De La Paz Tur', 'Latventure', 'Madi Lang', 'Aliwen', 'One Sixth Expeditions', 'Bioceánica']
 
 TRANSPORTES = (r'(?:julio\s+picabea|sp\s+kawen|sp\s*\d|amarok|mechi|hiace|nissan|galooper|carlin|gast[oó]n\s+arroyo|'
                r'angostura\s+vip|manuel\s+pared|agust[ií]n\s+kato|h\s?\d\b|(?<=\s\s)\S+\s+\S+\s+auto\b)')
@@ -38,14 +40,14 @@ ACTIVIDADES = [
     r'FD TREKKING FREY(?: AGUJAS DEL CATEDRAL)?', r'FD TREKKING BASE CERRO CATEDRAL', r'FD DORA Y SANTA ANA(?: \(VLA\))?',
     r'BARILOCHE HIKING', r'BARILOCHE DISCOVER', r'HD HIKING CERRO LLAO[ -]LLAO', r'HD MTB LAGOS Y MONTA[NÑ]AS',
     r'HD MTB BOSQUE DE ARRAYANES(?: \(VLA\))?', r'HD MTB VALLE ENCANTADO', r'FD MTB SENDEROS DE LA ESTEPA',
-    r'RIOS Y LAGOS DEL LIMAY', r'LAGOS Y CASCADAS DEL MANSO', r'FD MONTA[NÑ]AS Y GLACIARES DEL TRONADOR',
+    r'RIOS Y LAGOS DEL LIMAY', r'LAGOS Y CASCADAS DEL MANSO', r'(?:FD )?MONTA[NÑ]AS Y GLACIARES DEL TRONADOR',
     r'FD SAN MARTIN DE LOS ANDES', r'NAVEGACION BRAZO TRISTEZA/ISLA PVT', r'NAVEGACION PVT VILLA LA ANGOSTURA',
     r'BRAZO TRISTEZA REG TRF PVT(?: Y GUIA)?', r'PUERTO BLEST REG TRF PVT', r'VILLA LA ANGOSTURA FD',
     r'FD VILLA LA ANGOSTURA \+ NAV ARRAYANES', r'TRF (?:IN|OUT)\b[^\t]*?(?=  |$)', r'DIA LIBRE', r'EXPERIENCIA [A-ZÑ ]+?(?=  |$)',
 ]
 RE_ACT = re.compile('|'.join(f'(?:{a})' for a in ACTIVIDADES), re.I)
 SIN_DESPACHO = re.compile(r'^\s*(?:TRF\s+(?:IN|OUT)|TRANSFER|DIA\s+LIBRE)', re.I)
-RE_COMIDA = re.compile(r'(?<![A-Za-z])(?:(\d+)\s+)?(AC|BLG|BLT|BLP|BL|EEPP|EPP|SNACKS?)(?![A-Za-z])')
+RE_COMIDA = re.compile(r'(?<![A-Za-z])(?:(\d+)\s+)?(AC|BLG|BLT|BLP|BL|EEPP|EPP|SNACKS?|Snacks?)(?![A-Za-z])')
 
 RE_DIETA = re.compile(
     r'al[eé]rg|allerg|cel[ií]ac|coeliac|celiaq|gluten|tacc|vegan|veget|veggie|pesc[ae]t|kosher|halal|intoler|lactos|'
@@ -58,13 +60,14 @@ RE_SIN_DIETA = re.compile(
 
 RE_SIN_INFORMAR = re.compile(r'restricci\w+\s+(?:no\s+informad\w+|sin\s+informar|a\s+confirmar|pendientes?)', re.I)
 RE_SALUD = re.compile(r'rodilla|lesi[oó]n|lesionad|problemas?\s+(?:en|de|con)|operad[oa]|cirug[ií]a|asma|card[ií]ac|coraz[oó]n|epilep|'
-                      r'movilidad|silla\s+de\s+ruedas|v[eé]rtigo|no\s+sabe\s+nadar|tener\s+en\s+cuenta|\bknee|injur|asthma|surgery|'
+                      r'movilidad|dolencia|accidente|espalda|escaleras|caminatas?\s+exigentes?|silla\s+de\s+ruedas|v[eé]rtigo|no\s+sabe\s+nadar|tener\s+en\s+cuenta|\bknee|injur|asthma|surgery|'
                       r'medical|heart|can.?t\s+swim|back\s+pain|wheelchair|epipen', re.I)
 
 GLOSARIO = [(r'\b(?:is|are)\s+allergic\s+to\b', 'alergia a'), (r'\ballergic\s+to\b', 'alergia a'), (r'\ballerg(?:y|ies)\b', 'alergia'),
             (r'\bpine\s+nuts\b', 'piñones'), (r'\bpeanuts?\b', 'maní'), (r'\btree\s+nuts\b', 'frutos secos'), (r'\bnuts\b', 'frutos secos'),
             (r'\bbeef\b', 'carne vacuna'), (r'\bpork\b', 'cerdo'), (r'\bshellfish\b', 'mariscos'), (r'\bfish\b', 'pescado'),
             (r'\bseafood\b', 'mariscos y pescado'), (r'\bdairy\b', 'lácteos'), (r'\beggs?\b', 'huevo'), (r'\bcoeliac\b|\bceliac\b', 'celíaco'),
+            (r'\blamb\b', 'cordero'), (r'\bgoat\s+cheese\b', 'queso de cabra'), (r'\s+or\s+', ' o '), (r'\s+and\s+', ' y '),
             (r'\bvegetarian\b', 'vegetariano'), (r'\bvegan\b', 'vegano'), (r'\bdoes\s*n.t\s+eat\b', 'no come')]
 
 TALLE_H = {5: '37', 5.5: '37-38', 6: '38', 6.5: '39', 7: '39-40', 7.5: '40', 8: '40-41', 8.5: '41', 9: '41-42', 9.5: '42', 10: '42-43', 10.5: '43', 11: '44',
@@ -83,7 +86,7 @@ def _limpio(v) -> str:
     return re.sub(r'\s+', ' ', str(v or '')).strip(' \t,;')
 
 
-SIGLAS = {'SP', 'VLA', 'VIP', 'GHO', 'BRC', 'FAM', 'GFT'}
+SIGLAS = {'APAT', 'SP', 'VLA', 'VIP', 'GHO', 'BRC', 'FAM', 'GFT'}
 
 
 def _nombre(v: str) -> str:
@@ -149,7 +152,7 @@ def leer_dietas(notas: str, pax) -> list:
             x = re.sub(r'\s+', ' ', x).strip(' .-,')
             if persona and re.match(r'no\b', x, re.I):
                 x = f"{persona}: {x}"
-            todos = re.fullmatch(r'no\s+comen\s+(.+)', x, re.I)
+            todos = re.fullmatch(r'no\s+comen\s*:?\s+(.+)', x, re.I)
             if todos:
                 x = f"{pax}x sin {todos.group(1)}" if pax else x
             x = x.replace(',', ' /')              # la coma separa una restricción de otra en el resto del bot
@@ -210,11 +213,17 @@ def _talle_suelto(x: str) -> list:
 def leer_talles(notas: str) -> list:
     """Un renglón por persona: calzado argentino aproximado, campera y altura si está."""
     salida, seccion, persona = [], None, None
+    # "Kristina: shoe size 8 … Francis: shoe size 9 …", todo en un renglón
+    notas = re.sub(r'(\b(?:[a-záéíóúñ][\w’\']*|jacket|small|medium|large|xl)[.,;)]?)\s+(?=[A-ZÁÉÍÓÚÑ]\w+\s*[:–-]\s*(?:shoe|talle|calzado))',
+                   lambda m: m.group(1) + '\n', notas)
+    notas = re.sub(r'\b(Jacket|Small|Medium|Large|XL)\s+(?=[A-ZÁÉÍÓÚÑ]\w+\s*[:–-]\s*(?:shoe|talle|calzado))', r'\1\n', notas)
     # "Melanie 168 cm, Jochen is 182 cm high"
     for nom, cm in re.findall(r"([A-ZÁÉÍÓÚÑ][a-záéíóúñ]+)\s+(?:is\s+|mide\s+)?(1\d{2}|20\d)\s*cm", notas):
         salida.append((nom, nom, f"{int(cm) / 100:.2f}".replace('.', ',') + ' m'))
     for linea in re.split(r'[\n•]', notas):
         persona = _persona_del_renglon(linea, persona)
+        if re.match(r'\W*(?:buscar|pasar|entregar|llevar)\b', linea, re.I):
+            continue
         varios = re.split(r"\s*/\s*(?=[A-ZÁÉÍÓÚÑ])|,\s*(?=[A-ZÁÉÍÓÚÑ][\w'’]+\s*[-–:]?\s*\d)", linea)
         if len(varios) > 1:
             for x in varios:
@@ -282,8 +291,12 @@ def leer_avisos(notas: str) -> list:
     out = []
     for l in re.split(r'[\n]', notas):
         l = _limpio(l.strip(' "'))
-        if re.search(r'\b(?:entregar|llevar|cumplea|aniversario|sorpresa|regalo|espumante|luna\s+de\s+miel|honeymoon|birthday)', l, re.I):
-            out.append(l[:160])
+        if re.search(r'\b(?:entregar|llevar|cumplea|aniversario|sorpresa|regalo|espumante|luna\s+de\s+miel|honeymoon|birthday|buscar|pasar\s+a\s+buscar|pick\s*up)', l, re.I):
+            out.append(re.split(r'\s+-\s+(?=\d)', l)[0][:160])
+        # "8.5 M - 6 XS, 9 XL, 7 M": talles sin nombre
+        sueltos = re.findall(r'(?<![\w.])\d{1,2}(?:\.5)?\s+(?:XS|S|M|L|XL|XXL)(?!\w)', l)
+        if len(sueltos) > 2 and not re.search(r'[A-ZÁÉÍÓÚÑ][a-záéíóúñ]+\s*[-:]?\s*\d{1,2}(?:\.5)?\s*,?\s+(?:XS|S|M|L|XL)\b', l):
+            out.append('Calzado US / campera: ' + ', '.join(sueltos))
         m = re.search(r'(?:talles?|shoes?)[^\d\n]{0,20}((?:\d{1,2}(?:\.5)?\s*,\s*){2,}\d{1,2}(?:\.5)?)', l, re.I)
         if m:
             out.append('Calzado US: ' + _limpio(m.group(1)))
@@ -292,10 +305,17 @@ def leer_avisos(notas: str) -> list:
 
 def leer_salud(notas: str) -> list:
     out = []
-    for l in re.split(r'\n|\s+[-–]\s+|//', notas):
+    anterior = False
+    for l in re.split(r'\n|\s+[-–]\s+|//|(?<=[a-záéíóúñ])\.\s+(?=[A-ZÁÉÍÓÚÑ])', notas):
         l = _limpio(l.strip(' ".'))
         if RE_SALUD.search(l) and not RE_DIETA.search(l):
-            out.append(l[:200])
+            if anterior:                      # "…problemas en la rodilla. Tener en cuenta…": va seguido
+                out[-1] += '. ' + l[:200]
+            else:
+                out.append(l[:200])
+            anterior = True
+        elif l:
+            anterior = False
     return out
 
 
@@ -327,11 +347,13 @@ def _por_columnas(text: str) -> list:
     filas = []
     for celdas in csv.reader(io.StringIO(text), delimiter='\t'):
         i = next((k for k, c in enumerate(celdas) if re.fullmatch(r'\s*\d{1,2}/\d{1,2}/\d{4}\s*', c)), None)
-        if i is None or i + 9 >= len(celdas):
+        # sin las columnas de día, mes y año, la hora viene pegada a la fecha
+        salto = 5 if i is not None and i + 1 < len(celdas) and re.fullmatch(rf'\s*{DIAS}\s*', celdas[i + 1], re.I) else 1
+        if i is None or i + salto + 4 >= len(celdas):
             if filas and i is None and any(c.strip() for c in celdas):
                 filas[-1]['suelto'] = filas[-1].get('suelto', '') + ' ' + ' '.join(celdas)
             continue
-        f = dict(zip(CAMPOS, celdas[i + 5:i + 17]))
+        f = dict(zip(CAMPOS, celdas[i + salto:i + salto + 12]))
         f['fecha'] = celdas[i].strip()
         antes = [c for c in celdas[:i]]
         f['notas2'] = antes[-1] if antes else ''
@@ -393,9 +415,9 @@ def _por_vocabulario(text: str, guias: list) -> list:
         f['notas'], f['agencia'], f['notas2'] = _separar_agencia(text[fin:m.start()])
         fin = corte
         h = re.match(r'(?:\s|\(|\)|-|\d{1,2}[:.]\d{2}|hs\b|a\s+(?=\d)|en\s+Colonia\s+Suiza|Pick\s*up\s+en\s+hotel|'
-                     r'Horario\s+de\s+embarcaci[oó]n)+', cola, re.I)
+                     r'Horario\s+de\s+embarcaci[oó]n|Isla\s+Victoria|Barco(?:\s+Astor)?|de\s+(?=\d))+', cola, re.I)
         f['hora'], cola = (h.group(0), cola[h.end():]) if h else ('', cola)
-        n = re.match(r'(.+?)\s+(\d{1,2})(?=\s|$)', cola)
+        n = re.match(r'((?:APAT\s+\d+\s*-\s*\d+)|.+?)\s+(\d{1,2}(?:\s*\+\s*\d*\s*TC)?)(?=\s|$)', cola)
         if n:
             f['nombre'], f['pax'], cola = n.group(1), n.group(2), cola[n.end():]
         a = RE_ACT.search(cola)
@@ -404,7 +426,8 @@ def _por_vocabulario(text: str, guias: list) -> list:
         else:
             trozos = re.split(r'\s{2,}', cola.strip(), maxsplit=1)
             f['hotel'], f['actividad'], cola = '', trozos[0], ' ' + (trozos[1] if len(trozos) > 1 else '')
-        f['hotel'] = re.sub(r'\([^)]*\)|\b\d+\b', ' ', f['hotel'])
+        if '/' not in f['hotel']:
+            f['hotel'] = re.sub(r'\([^)]*\)|\b\d+\b', ' ', f['hotel'])
         t = re.search(TRANSPORTES, cola, re.I)
         if t:
             f['transporte'], cola = cola[t.start():], cola[:t.start()] + '  '
@@ -481,7 +504,13 @@ def armar(f: dict) -> dict:
         return {**r, 'activity': cruda, '_saltear': True}
 
     npax = re.search(r'\d+', f.get('pax') or '')
-    pax = r['pax'] = int(npax.group(0)) if npax else None
+    pax = int(npax.group(0)) if npax else None
+    tc = re.search(r'\+\s*(\d*)\s*TC\b', f.get('pax') or '', re.I)
+    if tc and pax:
+        # el coordinador también come
+        obs.append(f'son {pax} pax + {tc.group(1) or 1} TC')
+        pax += int(tc.group(1) or 1)
+    r['pax'] = pax
     comida = re.sub(r'\bEPPP\b', 'EPP' if re.search(r'pollo', cruda, re.I) else 'EEPP', _limpio(f.get('comida')))
     # "EEPP (1 NO COME CARNES ROJAS)": la dieta también puede venir en la comida o en el detalle
     dieta_aparte = []
@@ -507,6 +536,10 @@ def armar(f: dict) -> dict:
     if re.search(r'self\s*drive', hotel, re.I):
         obs.append('Self drive')
         hotel = ''
+    dos = re.findall(r'([^/]+?)\s*x\s*(\d+)\s*(?:/|$)', hotel)
+    if len(dos) > 1:
+        obs.append('HOTELES: ' + ' y '.join(f"{_nombre(h)} x{n}" for h, n in dos))
+        hotel = dos[0][0]
     r['hotel'] = {'charming': 'Charming Lodge'}.get(hotel.lower()) or _nombre(hotel) or None
     # El margen largo es cuando buscan a los pasajeros en Villa La Angostura, no por ir a pasear ahí
     en_vla = bool(re.search(r'\bvla\b|angostura|correntoso|las\s+balsas|bah[ií]a\s+manzano|\bluma\b', p._sin_tildes(hotel)))
@@ -560,6 +593,9 @@ def armar(f: dict) -> dict:
     if codigo and r['activity'] and codigo.group(2) in ('AC', 'BLG', 'BLT', 'EEPP', 'EPP') and codigo.group(2) != propio:
         avisos.append(f"la fila pide {codigo.group(2)} y el bot pone {propio}")
         obs.append(f"LA RESERVA PIDE {codigo.group(2)}")
+    if not comida and r['activity'] and 'MTB' in cruda.upper() or re.match(r'e-?bikes?', comida, re.I):
+        avisos.append('la fila no pide comida: confirmá si lleva')
+        obs.append('🔴 ATENCIÓN: la reserva no pide comida, CONFIRMAR')
     sobra = RE_COMIDA.sub(' ', comida, count=1)
     sobra = re.sub(r'\bayudante\b\s*:?\s*[^-–,(+]*', ' ', sobra, flags=re.I)
     if re.search(r'\bx\s*\d', sobra):
@@ -574,6 +610,10 @@ def armar(f: dict) -> dict:
 
     notas = sin_datos_personales('\n'.join(x for x in (f.get('notas'), f.get('notas2'), f.get('suelto')) if x))
     dietas = leer_dietas('\n'.join(dieta_aparte + [notas]), pax)
+    if r['agency'] and RE_DIETA.search(r['agency']):
+        # sin columnas y con una agencia que no conozco: la nota quedó pegada
+        dietas.append(r['agency'].replace(',', ' /'))
+        avisos.append(f"revisá la agencia y la dieta: \"{r['agency']}\"")
     if RE_SIN_INFORMAR.search(notas):
         obs.append('RESTRICCIONES NO INFORMADAS')
         avisos.append('la fila dice que no informaron las restricciones')
@@ -605,5 +645,5 @@ def leer(text: str, guias: list | None = None) -> list:
     if not parece_excel(text):
         return []
     text = text.replace('\r\n', '\n').replace('\u00a0', ' ')
-    filas = _por_columnas(text) if re.search(r'\d{4}\t', text) else _por_vocabulario(text, guias or [])
+    filas = _por_columnas(text) if re.search(r'\d{1,2}/\d{1,2}/\d{4}\t', text) else _por_vocabulario(text, guias or [])
     return [armar(f) for f in filas]

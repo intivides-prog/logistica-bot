@@ -9,6 +9,7 @@ import logging
 
 try:
     from google.oauth2 import service_account
+    from google.oauth2.credentials import Credentials as UserCredentials
     from googleapiclient.discovery import build
     from googleapiclient.http import MediaFileUpload
     GOOGLE_AVAILABLE = True
@@ -38,9 +39,33 @@ logger = logging.getLogger(__name__)
 FOLDER_ID = _limpiar_folder_id(os.environ.get('GOOGLE_DRIVE_FOLDER_ID'))
 
 
+def _cuenta_propia() -> bool:
+    """
+    ¿El bot sube a Drive con una cuenta de Google normal (la tuya) en vez de la
+    cuenta de servicio? Hace falta en un Drive personal: la cuenta de servicio no
+    tiene espacio propio y no puede crear archivos nuevos en una carpeta de Mi unidad.
+    """
+    return all(os.environ.get(v) for v in (
+        'GOOGLE_OAUTH_CLIENT_ID', 'GOOGLE_OAUTH_CLIENT_SECRET', 'GOOGLE_OAUTH_REFRESH_TOKEN'))
+
+
+def _hay_credenciales() -> bool:
+    return _cuenta_propia() or bool(os.environ.get('GOOGLE_CREDENTIALS_JSON'))
+
+
 def _get_service():
     if not GOOGLE_AVAILABLE:
         raise RuntimeError("google-api-python-client no instalado")
+    if _cuenta_propia():
+        creds = UserCredentials(
+            token=None,
+            refresh_token=os.environ['GOOGLE_OAUTH_REFRESH_TOKEN'].strip(),
+            client_id=os.environ['GOOGLE_OAUTH_CLIENT_ID'].strip(),
+            client_secret=os.environ['GOOGLE_OAUTH_CLIENT_SECRET'].strip(),
+            token_uri='https://oauth2.googleapis.com/token',
+            scopes=['https://www.googleapis.com/auth/drive'],
+        )
+        return build('drive', 'v3', credentials=creds)
     creds_json = os.environ.get('GOOGLE_CREDENTIALS_JSON')
     if not creds_json:
         raise RuntimeError("GOOGLE_CREDENTIALS_JSON no configurado")
@@ -66,7 +91,7 @@ def _buscar(service, filename: str, folder_id: str):
 def buscar_link(filename: str, folder_id: str = None) -> str | None:
     """El link de una planilla que ya está en la carpeta, sin volver a subirla."""
     carpeta = _limpiar_folder_id(folder_id) or FOLDER_ID
-    if not carpeta or not os.environ.get('GOOGLE_CREDENTIALS_JSON'):
+    if not carpeta or not _hay_credenciales():
         return None
     try:
         service = _get_service()
@@ -89,7 +114,7 @@ def upload_file(filepath: str, filename: str, folder_id: str = None) -> str | No
     carpeta = _limpiar_folder_id(folder_id) or FOLDER_ID
     if not carpeta:
         return None
-    if not os.environ.get('GOOGLE_CREDENTIALS_JSON'):
+    if not _hay_credenciales():
         return None
 
     tipo = ('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
@@ -133,12 +158,14 @@ def check() -> list:
 
     if not GOOGLE_AVAILABLE:
         return ["❌ Faltan las librerías de Google (google-api-python-client)."]
-    if not os.environ.get('GOOGLE_CREDENTIALS_JSON'):
-        return ["❌ Falta la variable GOOGLE_CREDENTIALS_JSON."]
+    if not _hay_credenciales():
+        return ["❌ Falta la variable GOOGLE_CREDENTIALS_JSON (o las tres GOOGLE_OAUTH_*)."]
     if not crudo:
         return ["❌ Falta la variable GOOGLE_DRIVE_FOLDER_ID."]
 
     lineas.append(f"Variable: `{crudo}`")
+    lineas.append("Sube con: " + ("*tu cuenta de Google* (GOOGLE_OAUTH_*)" if _cuenta_propia()
+                                   else f"la cuenta de servicio `{cuenta_del_bot()}`"))
     if FOLDER_ID != crudo.strip():
         lineas.append(f"ID limpio: `{FOLDER_ID}`  _(le saqué lo que sobraba)_")
 
@@ -193,7 +220,8 @@ def check() -> list:
                           "no tienen espacio propio en Drive, así que no pueden ser dueñas de un archivo.")
             lineas.append("_Sí puede editar planillas que ya existen, como DESPACHOS y Backroads._")
             lineas.append("Para que pueda subir archivos hace falta una *unidad compartida* "
-                          "de Google Workspace, o conectar el bot con tu propia cuenta de Google.")
+                          "de Google Workspace, o conectar el bot con tu propia cuenta de Google "
+                          "(variables GOOGLE_OAUTH_*, ver obtener_token_drive.py).")
         elif '403' in err:
             lineas.append(f"❌ Puede ver la carpeta pero no escribir: {err[:140]}")
             lineas.append(f"Cuenta del bot: `{cuenta_del_bot()}`")

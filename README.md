@@ -70,7 +70,11 @@ Kayak mascardi 3 pax el 2 de abril, guía Julián Donatelli, una celíaca
 9. En Railway, creá la variable `GOOGLE_CREDENTIALS_JSON` y pegá adentro **todo el contenido** del archivo JSON
 10. Agregá la variable `GOOGLE_CALENDAR_ID` con el ID de tu calendario (o `primary`)
 11. (Opcional, Drive) Agregá `GOOGLE_DRIVE_FOLDER_ID` con el ID de la carpeta donde guardar las planillas,
-    y compartí esa carpeta con el `client_email` con permiso de editor
+    y compartí esa carpeta con el `client_email` con permiso de editor.
+    Si la carpeta está en tu "Mi unidad" (no en una unidad compartida), la cuenta de servicio
+    no puede crear archivos nuevos ahí. Sacá las tres variables `GOOGLE_OAUTH_*` con
+    `obtener_token_drive.py` (las instrucciones están al principio del archivo) y el bot
+    sube las planillas con tu cuenta.
 12. Probá con `/testcal` y `/testdrive` en el bot
 
 ### Paso 6 — Que no se borren los datos (importante)

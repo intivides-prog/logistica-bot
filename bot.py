@@ -1941,7 +1941,7 @@ async def handle_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     )
 
 
-VERSION = "v31 — 28/12/2026"
+VERSION = "v32 — 30/12/2026"
 NOVEDADES = [
     "Mensajes largos con todos los datos juntos",
     "Varias reservas en un mismo mensaje",
@@ -1960,6 +1960,7 @@ NOVEDADES = [
     "Lee los box lunch del servicio junto con los del personal",
     "Cambios de horario, personal y transporte en salidas ya cargadas",
     "La hora de retiro también va a DESPACHOS",
+    "Bariloche Hiking con almuerzo campestre (mobiliario y comida del kayak)",
     "Ayudante, junto al guía",
     "Lee las filas pegadas del Excel de reservas",
     "Las observaciones salen en la planilla",

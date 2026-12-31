@@ -165,11 +165,13 @@ def leer_dietas(notas: str, pax) -> list:
 
 def _campera(t: str):
     t = t.lower().replace('meduim', 'medium')
-    m = re.search(r'(extra\s+large|x-?large|\bxxl\b|\bxl\b|\bxs\b|small\s*(?:/|or|-)\s*medium|\bs\s*/\s*m\b|small|medium|large|'
+    m = re.search(r'(extra\s+small|extra\s+large|x-?large|\bxxl\b|\bxl\b|\bxs\b|small\s*(?:/|or|-)\s*medium|\bs\s*/\s*m\b|small|medium|large|'
                   r'(?:(?<=jacket )|(?<=campera )|(?<=remera )|(?<=\s))[sml](?=\s|$|\(|,))', t)
     if not m:
         return None
     v = m.group(1)
+    if v.startswith('extra') and 'small' in v:
+        return 'XS'
     if 'extra' in v or v.startswith('x'):
         return {'xs': 'XS', 'xxl': 'XXL'}.get(v, 'XL')
     if 'small' in v and 'medium' in v or '/' in v:
@@ -447,6 +449,9 @@ def _por_vocabulario(text: str, guias: list) -> list:
             suelto = re.match(r'\s*(OK .*?|BL\s*\+\s*GU[IÍ]A KAWEN)(?:\s{2,}|(?<=KAWEN)\s)', cola)
             if suelto:
                 f['permisos'], cola = suelto.group(1), cola[suelto.end():]
+        elif re.match(r'\s*ayudante\b', cola, re.I):
+            # la fila pide ayudante pero no dice qué comida
+            f['comida'], cola = 'Ayudante', re.sub(r'^\s*ayudante\s*(?:IPN\b)?', ' ', cola, flags=re.I)
         if not cola.strip():
             # todo pegado con un solo espacio: el guía quedó al final de la comida o de los permisos
             for campo in ('permisos', 'comida'):
@@ -482,6 +487,8 @@ def _actividad(cruda: str, comida: str) -> tuple:
     if 'puerto blest' in n:
         return 'Navegacion Regular', 'Puerto Blest', None
     act = p.detect_activity(n)
+    if act == 'Bariloche Hiking' and re.search(r'\bAC\b', comida or ''):
+        act = 'Bariloche Hiking con Almuerzo Campestre'
     if act:
         return act, sitio, None
     if re.search(r'\bBLT\b', comida or ''):

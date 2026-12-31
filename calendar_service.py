@@ -53,6 +53,7 @@ ACTIVITY_SHORT = {
     'FD Trekking Frey':    'Trekking Frey',
     'FD Trekking Bella Vista / Goye': 'Trekking Goye',
     'Bariloche Hiking':    'BRC Hiking',
+    'Bariloche Hiking con Almuerzo Campestre': 'BRC Hiking + almuerzo campestre',
     'Lagos y Cascadas del Manso': 'Cascadas Manso',
     'San Martin de los Andes':    'SMA',
 }

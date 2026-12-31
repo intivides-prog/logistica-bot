@@ -543,6 +543,11 @@ TEMPLATES['FD MTB Senderos de la Estepa'] = _variant('FD MTB', default_site='Sen
 TEMPLATES['Valle Asado'].setdefault('default_site', 'Valle Encantado')
 TEMPLATES['Rios y Lagos del Limay'].setdefault('default_site', 'Río Limay')
 TEMPLATES['Bariloche Hiking'].setdefault('default_site', 'Llao Llao')
+# Hiking con el mobiliario, la comida y las bebidas del kayak FD
+TEMPLATES['Bariloche Hiking con Almuerzo Campestre'] = _variant(
+    'Bariloche Hiking', gastronomy=None, no_drinks=False, gastronomy_type='AC',
+    gastronomy_title='GASTRONOMIA — Almuerzo Campestre FD',
+    personal_row=("Personal box lunch", "2", "input"))
 TEMPLATES['Montañas y Glaciares del Tronador'].setdefault('default_site', 'Tronador')
 
 
@@ -562,6 +567,7 @@ GASTRO_CODES = {
     'FD Trekking Frey':                'BLT',
     'FD Trekking Bella Vista / Goye':  'BLT',
     'Bariloche Hiking':                'BLT',
+    'Bariloche Hiking con Almuerzo Campestre': 'AC',
     'FD MTB':                          'BLT',
     'Navegacion Regular':              'BLT',
     'Valle Asado':                     'EEPP',
@@ -599,6 +605,7 @@ DESPACHO_NOMBRES = {
     'FD Trekking Bella Vista / Goye':  'FD TREKKING BELLA VISTA/GOYE',
     'FD Trekking Cerro Centinela':     'FD TREKKING CERRO CENTINELA (VLA)',
     'Bariloche Hiking':                'BARILOCHE HIKING',
+    'Bariloche Hiking con Almuerzo Campestre': 'BARILOCHE HIKING CON ALMUERZO CAMPESTRE',
     'HD Hiking Cerro Llao-Llao':       'HD HIKING CERRO LLAO-LLAO',
     'FD Valle Encantado Hiking':       'FD VALLE ENCANTADO HIKING',
     'Brazo Tristeza REG TRF PVT':      'BRAZO TRISTEZA REG TRF PVT Y GUIA',

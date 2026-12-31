@@ -622,6 +622,7 @@ ACTIVITY_RULES = [
     (r'\btrucha',                                                   'Valle Encantado Trucha'),
     (r'\bpollo|\bdisco\b',                                          'Valle Encantado Pollo'),
     (r'\basado\b',                                                  'Valle Asado'),
+    (r'(?:bariloche|brc)\s+hiking.*\bcampestre\b',                   'Bariloche Hiking con Almuerzo Campestre'),
     (r'hiking|\bbrc\b',                                             'Bariloche Hiking'),
     (r'\bfrey\b',                                                   'FD Trekking Frey'),
     (r'goye|bella\s+vista',                                         'FD Trekking Bella Vista / Goye'),
